@@ -2,6 +2,13 @@
 
 **Created by CareerPlus+**
 
+> **Live:** https://careerplusjobpilot.pythonanywhere.com/
+> **GitHub:** https://github.com/Siddartha-Jamandla/CareerPlus-JobPilot
+> **User manual:** see the *JobPilot User Manual* PDF delivered with this
+> project — a complete step-by-step guide anyone can follow on their own
+> (profile setup, finding jobs, Smart Score, cover letters, resume tips,
+> interview prep, pipeline, skill gap, profile, admin, troubleshooting).
+
 A complete full-stack product: users register and log in, each with their
 own profile and job pipeline. It fetches real remote jobs, matches them to
 your skills, generates cover letters from your real profile only, and tracks
@@ -42,6 +49,29 @@ your application pipeline — with zero pip dependencies and no API keys.
 - **Features:** 4 job sources, Smart Score, Skill Gap
   panel, resume tips, interview prep, 3 cover-letter styles, CSV export,
   daily digest.
+
+## How to use it (the short version)
+
+1. Sign in (or create an account). The demo account already has a profile:
+   Siddartha Jamandla, 2nd-year B.Tech AI & ML student, skills Python, C,
+   C++, Java, JavaScript, SQL, HTML5, CSS3, DSA, OOP, Git, GitHub.
+2. **Set up your profile first** (Profile page) — your real skills,
+   experience level, preferred location, minimum salary and key project.
+   Only use real facts; never claim a skill you do not have.
+3. On the Jobs page press **Fetch live jobs** — jobs arrive from Remotive,
+   Arbeitnow, RemoteOK and Jobicy. Or paste any job URL in **Scrape job**.
+4. Read the jobs top-down by **Smart Score** (60% skill match + 20%
+   salary fit + 10% recency + 10% location fit). Open a job to see matched
+   and missing skills.
+5. For a job you like: **Cover letter** (Short / Detailed / Email),
+   **Resume Tips** (including what NOT to claim), **Interview Prep**
+   (5 likely questions + a tip each).
+6. Move it through your pipeline: Saved → Applied → Interview → Offer /
+   Rejected, with notes. Check **Skill Gap** weekly and **Analytics** to
+   see where you stand. **Export CSV** any time; **Today's Digest** on the
+   Dashboard shows new jobs and your top 5 each morning.
+
+A full step-by-step guide is in the JobPilot User Manual PDF.
 
 ## Architecture
 
