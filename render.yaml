@@ -1,0 +1,14 @@
+# Render free web service for CareerPlus+ JobPilot (Created by CareerPlus+)
+# Deploy: push this repo to GitHub, then in Render Dashboard -> New -> Web Service
+# -> pick the repo. Render reads this file automatically.
+# No card is needed for the free tier. No build step, no pip packages.
+services:
+  - type: web
+    name: job-automation-agent
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 server.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.0

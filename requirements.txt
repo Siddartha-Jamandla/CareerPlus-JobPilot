@@ -1,0 +1,5 @@
+# CareerPlus+ JobPilot — v3 Full-Stack
+# No third-party dependencies: Python standard library only.
+# Requires Python 3.8+.
+# (This file is intentionally empty of packages so pip install -r
+#  requirements.txt succeeds with nothing to install.)

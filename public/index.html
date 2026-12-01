@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="JobPilot by CareerPlus+ — find live remote jobs matched to your real skills, with cover letters, resume tips and interview prep.">
+<title>JobPilot — by CareerPlus+</title>
+<script>
+/* Apply the saved theme before first paint (no flash). Default: Light. */
+(function () {
+  try {
+    var saved = localStorage.getItem('jobpilot-theme') || 'light';
+    var theme = saved;
+    if (saved === 'system') {
+      theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    document.documentElement.setAttribute('data-theme', theme);
+    document.documentElement.setAttribute('data-theme-choice', saved);
+  } catch (e) { document.documentElement.setAttribute('data-theme', 'light'); }
+})();
+</script>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div>
+      <h1><span class="main-name">JobPilot</span></h1>
+      <p class="byline">by CareerPlus+</p>
+      <p class="subtitle">Find live jobs, match them to your skills, and track your applications.</p>
+    </div>
+    <div class="header-right">
+      <p id="health" class="health">Checking server…</p>
+      <div class="theme-control" id="themeControl" role="group" aria-label="Colour theme">
+        <span class="theme-label">Theme</span>
+        <button type="button" data-theme-value="light" class="theme-btn" aria-pressed="true">Light</button>
+        <button type="button" data-theme-value="dark" class="theme-btn" aria-pressed="false">Dark</button>
+        <button type="button" data-theme-value="system" class="theme-btn" aria-pressed="false">System</button>
+      </div>
+      <p id="userBox" class="user-box" hidden>
+        <span id="userName"></span>
+        <button id="logoutBtn" type="button">Logout</button>
+      </p>
+    </div>
+  </div>
+  <nav id="appNav" class="app-nav" hidden aria-label="JobPilot pages">
+    <button type="button" data-page="dashboard" class="nav-btn active">Dashboard</button>
+    <button type="button" data-page="jobs" class="nav-btn">Jobs</button>
+    <button type="button" data-page="analytics" class="nav-btn">Analytics</button>
+    <button type="button" data-page="skill-gap" class="nav-btn">Skill Gap</button>
+    <button type="button" data-page="profile" class="nav-btn">Profile</button>
+    <button type="button" data-page="admin" class="nav-btn" id="navAdminBtn" hidden>Admin</button>
+  </nav>
+</header>
+
+<!-- Landing: shown to logged-out visitors -->
+<section id="landing" class="landing" hidden>
+  <div class="landing-inner">
+    <p class="byline">by CareerPlus+</p>
+    <h2><span class="main-name">JobPilot</span> — find jobs matched to your real skills</h2>
+    <p class="landing-sub">JobPilot fetches live remote jobs, scores each one
+      against the skills actually on your profile, and helps you apply —
+      with cover letters, resume tips and interview prep built only from
+      your real experience. No invented skills, ever.</p>
+    <ul class="features">
+      <li><b>Smart Score</b> — every job ranked by skill match, salary fit, freshness and remote fit</li>
+      <li><b>4 live job sources</b> — Remotive, Arbeitnow, RemoteOK and Jobicy, plus scrape any job URL</li>
+      <li><b>Apply with confidence</b> — 3 cover-letter styles, resume tips, interview prep and a full pipeline</li>
+    </ul>
+    <button id="getStartedBtn" type="button" class="btn-primary">Get started — login or create an account</button>
+    <p class="hint">Demo account (demo-only): demo@careerplus.plus / Demo@CareerPlus26</p>
+    <p class="hint">Admin account (demo-only): admin@careerplus.plus / Admin@CareerPlus26!</p>
+  </div>
+</section>
+
+<!-- Auth: login / register -->
+<section id="authCard" class="card auth-card" hidden>
+  <h2 id="authTitle">Login</h2>
+  <div class="row">
+    <button id="showLoginBtn" type="button" class="tab active">Login</button>
+    <button id="showRegisterBtn" type="button" class="tab">Create account</button>
+  </div>
+  <form id="loginForm">
+    <label>Email <input id="loginEmail" type="email" required autocomplete="email" placeholder="you@example.com"></label>
+    <label>Password <input id="loginPassword" type="password" required autocomplete="current-password" placeholder="At least 8 characters"></label>
+    <button type="submit">Login</button>
+    <span id="loginMsg"></span>
+  </form>
+  <form id="registerForm" hidden>
+    <label>Your name <input id="regName" required autocomplete="name" placeholder="e.g. Siddartha Jamandla"></label>
+    <label>Email <input id="regEmail" type="email" required autocomplete="email" placeholder="you@example.com"></label>
+    <label>Password <input id="regPassword" type="password" required minlength="8" autocomplete="new-password" placeholder="At least 8 characters, with a letter and a number"></label>
+    <button type="submit">Create account</button>
+    <span id="registerMsg"></span>
+  </form>
+  <p id="authMsg" class="hint"></p>
+</section>
+
+<main id="appMain" hidden>
+
+  <!-- Dashboard page -->
+  <div class="page" id="page-dashboard">
+    <section class="card">
+      <h2>Dashboard</h2>
+      <p class="hint">Your job search at a glance — top matches first.</p>
+      <div id="dashboardStats" class="stats">Loading…</div>
+    </section>
+    <section class="card">
+      <h2>Top 5 by Smart Score</h2>
+      <div id="topJobs">Loading…</div>
+      <p class="hint" id="topJobsEmpty" hidden>No jobs yet — go to Jobs and click Fetch live jobs.</p>
+    </section>
+    <section class="card">
+      <h2>Today's Digest</h2>
+      <div id="dashboardDigest" class="digest">Loading…</div>
+    </section>
+  </div>
+
+  <!-- Jobs page -->
+  <div class="page" id="page-jobs" hidden>
+    <section class="card">
+      <h2>Find Jobs</h2>
+      <div class="row">
+        <button id="fetchBtn">Fetch live jobs</button>
+        <span id="fetchMsg"></span>
+      </div>
+      <div class="row">
+        <input id="scrapeUrl" type="url" placeholder="Paste any job URL to scrape it…">
+        <button id="scrapeBtn">Scrape job URL</button>
+        <span id="scrapeMsg"></span>
+      </div>
+      <div class="row">
+        <button id="exportBtn" type="button">Export CSV</button>
+        <button id="digestBtn" type="button">Today's Digest</button>
+      </div>
+      <div id="digest" class="digest"></div>
+      <div class="row filters">
+        <input id="search" type="search" placeholder="Search title / company / keywords…">
+        <label>Min match <input id="minMatch" type="range" min="0" max="100" step="5" value="0"> <span id="minMatchVal">0%</span></label>
+        <label>Min salary (₹/month) <input id="minSalary" type="number" min="0" step="1000" placeholder="e.g. 15000"></label>
+        <label>Pipeline
+          <select id="statusFilter">
+            <option value="">All statuses</option>
+            <option>Saved</option><option>Applied</option><option>Interview</option><option>Offer</option><option>Rejected</option>
+          </select>
+        </label>
+        <label>Sort by
+          <select id="sortBy">
+            <option value="smart">Smart Score (best first)</option>
+            <option value="newest">Newest first</option>
+            <option value="salary">Salary (highest first)</option>
+            <option value="match">Match % (best first)</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint">Smart Score = 60% skill match + 20% salary fit + 10% recency + 10% remote/location fit. Jobs are ranked by Smart Score. Sources: Remotive, Arbeitnow, RemoteOK, Jobicy.</p>
+    </section>
+
+    <section>
+      <h2>Matched Jobs <span id="jobCount"></span></h2>
+      <div id="jobs" class="jobs">Loading…</div>
+      <div id="jobsEmpty" class="empty-state" hidden>
+        <h3>No jobs match these filters</h3>
+        <p>Try clearing the search or lowering the minimum match, or fetch fresh live jobs.</p>
+        <button type="button" id="jobsEmptyFetch">Fetch live jobs</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Analytics page -->
+  <div class="page" id="page-analytics" hidden>
+    <section class="card">
+      <h2>Analytics</h2>
+      <div id="analytics" class="stats">Loading…</div>
+      <div id="charts"></div>
+      <p class="hint" id="analyticsEmpty" hidden>No data yet — fetch some jobs first, then apply to a few to see your pipeline here.</p>
+    </section>
+  </div>
+
+  <!-- Skill Gap page -->
+  <div class="page" id="page-skill-gap" hidden>
+    <section class="card">
+      <h2>Skill Gap — what to learn next</h2>
+      <p class="hint">Skills live jobs ask for that are not on your profile yet (or your least-covered skills), with free learning links. Learning them is a suggestion — never claim them until you actually learn them.</p>
+      <div id="skillGap">Loading…</div>
+    </section>
+  </div>
+
+  <!-- Profile page -->
+  <div class="page" id="page-profile" hidden>
+    <section class="card">
+      <h2>Your Profile</h2>
+      <div id="profileSummary" class="profile-summary">Loading…</div>
+    </section>
+    <section class="card">
+      <h2>Edit Profile</h2>
+      <form id="profileForm">
+        <label>Name <input id="pName" required></label>
+        <label>Skills (comma-separated) <input id="pSkills" required></label>
+        <label>Experience level <input id="pExp"></label>
+        <label>Preferred location <input id="pLoc"></label>
+        <label>Min salary (₹/month) <input id="pSalary" inputmode="numeric"></label>
+        <label>Key project <input id="pProject"></label>
+        <button type="submit">Save profile</button>
+        <span id="profileMsg"></span>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Account Settings</h2>
+      <form id="settingsForm">
+        <label>Display name <input id="settingsName" required></label>
+        <button type="submit">Save display name</button>
+        <span id="settingsMsg"></span>
+      </form>
+      <form id="passwordForm">
+        <label>Current password <input id="currentPassword" type="password" required></label>
+        <label>New password <input id="newPassword" type="password" required minlength="8"></label>
+        <button type="submit">Change password</button>
+        <span id="passwordMsg"></span>
+      </form>
+    </section>
+    <section class="card danger-zone">
+      <h2>Danger Zone</h2>
+      <p class="hint">Deleting your account removes your profile, your pipeline and your scraped jobs. Shared live jobs stay for other users. This cannot be undone.</p>
+      <button type="button" id="deleteAccountBtn" class="btn-danger">Delete my account</button>
+      <span id="deleteAccountMsg"></span>
+    </section>
+  </div>
+
+  <!-- Admin page (admin only) -->
+  <div class="page" id="page-admin" hidden>
+    <section class="card">
+      <h2>Admin Panel</h2>
+      <p class="hint">Admin only — user and platform overview for CareerPlus+.</p>
+      <div id="adminStats" class="stats">Loading…</div>
+    </section>
+    <section class="card">
+      <h2>Users</h2>
+      <p class="hint" id="adminUsersEmpty" hidden>No users yet.</p>
+      <table class="admin-table">
+        <thead><tr><th>Name</th><th>Email</th><th>Joined</th><th>Role</th><th>Actions</th></tr></thead>
+        <tbody id="adminUsersBody"></tbody>
+      </table>
+      <span id="adminMsg"></span>
+    </section>
+  </div>
+
+</main>
+
+<div id="modal" class="modal hidden">
+  <div class="modal-box">
+    <button id="modalClose" class="close" aria-label="Close">✕</button>
+    <h3 id="modalTitle">Cover Letter</h3>
+    <pre id="modalBody"></pre>
+    <button id="copyBtn">Copy</button>
+  </div>
+</div>
+
+<footer class="site-footer"><strong>JobPilot</strong> · by CareerPlus+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>
