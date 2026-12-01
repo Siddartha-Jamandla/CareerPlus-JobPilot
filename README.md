@@ -18,7 +18,7 @@ your application pipeline — with zero pip dependencies and no API keys.
 
 - **Auth (full-stack):** register / login / logout with PBKDF2-HMAC-SHA256
   password hashes and HttpOnly session cookies (7-day sessions).
-  Demo login (demo-only): `demo@careerplus.plus` / `Demo@CareerPlus26`.
+  A seeded demo account exists; its login details are not published here.
 - **Per-user data:** every user has their own profile (name, skills,
   experience, location, min salary, project) and their own pipeline
   (Saved → Applied → Interview → Offer / Rejected + notes). The job
@@ -37,7 +37,7 @@ your application pipeline — with zero pip dependencies and no API keys.
 - **Admin panel (admin only):** platform stats, user list, make/remove
   admin, delete users (never self, never the demo user). The Admin tab is
   hidden from non-admins and every admin endpoint returns 403 for them.
-  Admin login (demo-only): `admin@careerplus.plus` / `Admin@CareerPlus26!`.
+  A seeded admin account exists; its login details are not published here.
 - **Theme control:** Light / Dark / System in the header on every page.
   Saved in localStorage, System follows `prefers-color-scheme`, applied
   before first paint. Default: Light.

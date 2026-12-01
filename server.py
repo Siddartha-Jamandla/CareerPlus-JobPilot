@@ -22,10 +22,8 @@ Smart Score = 60% skill match + 20% salary fit + 10% recency
 Never invents skills, experience, grades or employers: cover letters,
 resume tips and interview prep use ONLY profile + job facts.
 
-Demo login (demo-only, change it in production):
-    demo@careerplus.plus / Demo@CareerPlus26
-Admin login (demo-only, change it in production):
-    admin@careerplus.plus / Admin@CareerPlus26!
+Demo/admin login details are not published — change them before sharing
+a live link.
 """
 import csv
 import hashlib

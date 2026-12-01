@@ -17,12 +17,12 @@ python3 server.py
 Login with the demo account (demo-only — change it after your first login
 in Account Settings, or delete it):
 
-- Email: `demo@careerplus.plus`
-- Password: `Demo@CareerPlus26`
+- Email: the demo account
+- Password: (login details not published)
 
 The SQLite database `jobs.db` is created and seeded automatically on first
 run: demo user + demo profile (Siddartha Jamandla) + 8 seeded jobs, plus an
-admin user (`admin@careerplus.plus` / `Admin@CareerPlus26!`, demo-only — change or
+admin user (`the admin account (login details not published), demo-only — change or
 remove it before sharing a live link; the Admin tab only appears for admins).
 
 Theme: Light / Dark / System toggle in the header (saved in localStorage,
