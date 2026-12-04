@@ -44,6 +44,7 @@ function showLoggedOut() {
   currentUser = null;
   $('landing').hidden = false;
   $('authCard').hidden = false;
+  $('checkJobSection').hidden = false;
   $('appMain').hidden = true;
   $('appNav').hidden = true;
   $('userBox').hidden = true;
@@ -53,6 +54,7 @@ function showLoggedIn(user) {
   currentUser = user;
   $('landing').hidden = true;
   $('authCard').hidden = true;
+  $('checkJobSection').hidden = true;
   $('appMain').hidden = false;
   $('appNav').hidden = false;
   $('userBox').hidden = false;
@@ -80,7 +82,7 @@ function setAuthMode(mode) {
   $('authMsg').textContent = '';
 }
 /* ---------------- sub-pages: hash routing ---------------- */
-const PAGES = ['dashboard', 'jobs', 'analytics', 'skill-gap', 'profile', 'admin'];
+const PAGES = ['dashboard', 'jobs', 'check-job', 'analytics', 'skill-gap', 'profile', 'admin'];
 function pageFromHash() {
   const h = (location.hash || '').replace(/^#\/?/, '');
   return PAGES.includes(h) ? h : 'dashboard';
@@ -183,6 +185,7 @@ async function loadJobs() {
     return amt;
   };
   if (sort === 'newest') jobs.sort((a, b) => String(b.posted_date || '').localeCompare(String(a.posted_date || '')));
+  else if (sort === 'trust') jobs.sort((a, b) => (b.trust_score ?? 0) - (a.trust_score ?? 0));
   else if (sort === 'salary') jobs.sort((a, b) => salaryNum(b) - salaryNum(a));
   else if (sort === 'match') jobs.sort((a, b) => b.match_pct - a.match_pct);
   else jobs.sort((a, b) => b.smart_score - a.smart_score);
@@ -196,7 +199,9 @@ async function loadJobs() {
       <p class="meta">${esc(j.company)} · ${esc(j.location || 'Remote')} · ${esc(j.salary || 'Salary not listed')}</p>
       <p class="meta">Source: ${esc(j.source)} · Posted: ${esc(j.posted_date || '—')} · Status: <b>${esc(j.status)}</b></p>
       <span class="badge smart ${j.smart_score >= 60 ? 'high' : j.smart_score >= 40 ? 'mid' : 'low'}">Smart ${j.smart_score}</span>
+      ${trustBadge(j)}
       <span class="badge ${j.match_pct >= 50 ? 'high' : j.match_pct >= 25 ? 'mid' : 'low'}">${j.match_pct}% match</span>
+      ${trustFlagsHtml(j)}
       <div>Matched: ${j.matched_skills.map(s => `<span class="chip">${esc(s)}</span>`).join('') || '<i>none</i>'}</div>
       <div>Missing: ${j.missing_skills.map(s => `<span class="chip miss">${esc(s)}</span>`).join('')}</div>
       <div class="actions">
@@ -217,6 +222,23 @@ async function loadJobs() {
     </article>`).join('') : '<p>No jobs match these filters.</p>';
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+/* ---------------- Trust Score (Scam Shield) ---------------- */
+function trustBand(score) { return score >= 75 ? 'high' : score >= 50 ? 'mid' : 'low'; }
+function trustBadge(j) {
+  if (j.trust_score === undefined || j.trust_score === null) return '';
+  return `<span class="badge trust ${trustBand(j.trust_score)}" title="${esc(j.trust_verdict || '')}">Trust ${j.trust_score}</span>`;
+}
+function trustFlagsHtml(j) {
+  const red = j.trust_red_flags || [];
+  if (!red.length) return '<div class="trust-ok">Scam check: no red flags found</div>';
+  const shown = red.slice(0, 4);
+  const more = red.length - shown.length;
+  return `<div class="trust-flags"><b>Scam check — ${esc(j.trust_verdict || '')}:</b><ul>`
+    + shown.map(f => `<li>${esc(f.flag)}</li>`).join('')
+    + (more > 0 ? `<li>+${more} more warning${more > 1 ? 's' : ''}</li>` : '')
+    + '</ul></div>';
+}
 
 function jobTitle(id) { return (jobById[id] && jobById[id].title) || 'this job'; }
 async function coverLetter(id) {
@@ -307,7 +329,7 @@ $('scrapeBtn').onclick = async () => {
 };
 function renderDigestInto(el, d) {
   if (!el) return;
-  const line = j => `• ${j.title} — ${j.company} (Smart ${j.smart_score}, ${j.match_pct}% match)`;
+  const line = j => `• ${j.title} — ${j.company} (Smart ${j.smart_score}, Trust ${j.trust_score ?? '—'}, ${j.match_pct}% match)`;
   el.innerHTML = `<h3>Digest for ${esc(d.date)}</h3>
     <p><b>${d.new_count}</b> new in last 24h · <b>${d.applied_count}</b> applied · <b>${d.old_count}</b> older than 60 days · ${d.total_jobs} total jobs</p>
     <h4>Top 5 by Smart Score</h4><pre>${esc(d.top_5_by_smart_score.map(line).join('\n') || 'No jobs yet.')}</pre>
@@ -330,7 +352,7 @@ async function loadDashboard() {
     ? d.top_5_by_smart_score.map(j => {
         const band = j.smart_score >= 60 ? 'high' : j.smart_score >= 40 ? 'mid' : 'low';
         const matchBand = j.match_pct >= 50 ? 'high' : j.match_pct >= 25 ? 'mid' : 'low';
-        return `<div class="top-job"><b>${esc(j.title)}</b> — ${esc(j.company)} <span class="badge smart ${band}">Smart ${j.smart_score}</span> <span class="badge ${matchBand}">${j.match_pct}% match</span></div>`;
+        return `<div class="top-job"><b>${esc(j.title)}</b> — ${esc(j.company)} <span class="badge smart ${band}">Smart ${j.smart_score}</span> ${trustBadge(j)} <span class="badge ${matchBand}">${j.match_pct}% match</span></div>`;
       }).join('')
     : '<p>No jobs yet.</p>';
   $('topJobsEmpty').hidden = d.top_5_by_smart_score.length > 0;
@@ -431,6 +453,8 @@ async function loadAnalytics() {
     <div class="stat"><b>${d.total_jobs}</b><span>Total jobs</span></div>
     <div class="stat"><b>${d.avg_match_pct}%</b><span>Avg match</span></div>
     <div class="stat"><b>${d.avg_smart_score ?? '—'}</b><span>Avg Smart Score</span></div>
+    <div class="stat"><b>${d.avg_trust_score ?? '—'}</b><span>Avg Trust Score</span></div>
+    <div class="stat"><b>${d.risky_jobs ?? 0}</b><span>Risky jobs (Trust under 50)</span></div>
     <div class="stat"><b>${d.applied_count}</b><span>Applied / in pipeline</span></div>
     <div class="stat"><b>${d.by_status?.Offer || 0}</b><span>Offers</span></div>`;
   $('analyticsEmpty').hidden = d.total_jobs > 0;
@@ -451,4 +475,62 @@ async function loadSkillGap() {
       <div>${(g.learning_links || []).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace('https://', ''))}</a>`).join('<br>')}</div>
     </div>`).join('') : '<p>No skill gaps detected yet.</p>';
 }
+/* ---------------- Check a Job (Scam Shield, public) ---------------- */
+function renderCheckJob(container) {
+  if (!container) return;
+  container.innerHTML = `
+    <form class="check-job-form">
+      <label>Paste the full job post
+        <textarea class="cj-text" rows="7" required
+          placeholder="Paste the WhatsApp / Instagram job message here — title, company, stipend, contact, everything…"></textarea>
+      </label>
+      <div class="row">
+        <input class="cj-company" type="text" placeholder="Company name (optional)">
+        <input class="cj-link" type="url" placeholder="Job link (optional)">
+      </div>
+      <button type="submit" class="btn-primary cj-btn">Check this job</button>
+      <span class="cj-msg"></span>
+    </form>
+    <div class="cj-result" hidden></div>`;
+  const form = container.querySelector('.check-job-form');
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = container.querySelector('.cj-btn');
+    const msg = container.querySelector('.cj-msg');
+    const result = container.querySelector('.cj-result');
+    const body = {
+      text: container.querySelector('.cj-text').value,
+      company: container.querySelector('.cj-company').value,
+      link: container.querySelector('.cj-link').value,
+    };
+    btn.disabled = true; btn.classList.add('loading');
+    msg.textContent = 'Checking…';
+    try {
+      const { ok, d } = await api('/api/check-job', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!ok) { msg.textContent = d.error || 'Check failed — try again.'; return; }
+      msg.textContent = '';
+      const band = trustBand(d.trust_score);
+      result.innerHTML = `
+        <div class="cj-score ${band}">
+          <b>${d.trust_score}</b><span>Trust Score</span>
+          <p>${esc(d.trust_verdict)}</p>
+        </div>
+        <div class="cj-bar"><div class="cj-bar-fill ${band}" style="width:${d.trust_score}%"></div></div>
+        ${(d.red_flags || []).length ? `<h3>Red flags found</h3><ul class="cj-flags red">`
+          + d.red_flags.map(f => `<li><b>${esc(f.flag)}</b> — ${esc(f.detail)}</li>`).join('') + '</ul>'
+          : '<p class="cj-none">No red flags found in this post.</p>'}
+        ${(d.green_flags || []).length ? `<h3>Good signs</h3><ul class="cj-flags green">`
+          + d.green_flags.map(g => `<li>${esc(g.flag)}</li>`).join('') + '</ul>' : ''}
+        ${(d.advice || []).map(a => `<p class="cj-advice">${esc(a)}</p>`).join('')}`;
+      result.hidden = false;
+      result.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } finally { btn.disabled = false; btn.classList.remove('loading'); }
+  });
+}
+renderCheckJob($('checkJobLanding'));
+renderCheckJob($('checkJobPage'));
+
 loadHealth(); checkAuth();

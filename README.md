@@ -26,11 +26,12 @@ your application pipeline — with zero pip dependencies and no API keys.
   scraped jobs are private to them.
 - **Landing page:** logged-out visitors see what the product does and a
   Get started button; logged-in users see the dashboard.
-- **Sub-pages (hash routing, no reload):** Dashboard, Jobs, Analytics,
-  Skill Gap, Profile, Admin — via the top nav (`#/dashboard`, `#/jobs`,
-  `#/analytics`, `#/skill-gap`, `#/profile`, `#/admin`). Dashboard shows
-  stats + top 5 Smart Score jobs + today's digest. Jobs adds sort by
-  Smart Score / newest / salary / match %.
+- **Sub-pages (hash routing, no reload):** Dashboard, Jobs, Check a Job,
+  Analytics, Skill Gap, Profile, Admin — via the top nav (`#/dashboard`,
+  `#/jobs`, `#/check-job`, `#/analytics`, `#/skill-gap`, `#/profile`,
+  `#/admin`). Dashboard shows stats + top 5 Smart Score jobs + today's
+  digest. Jobs adds sort by Smart Score / Trust Score / newest / salary /
+  match %.
 - **Profile page:** account details (name, email, member since), profile
   skills, min salary, location, key project, pipeline stats, edit profile,
   change display name/password, and delete-my-account (danger zone).
@@ -46,9 +47,23 @@ your application pipeline — with zero pip dependencies and no API keys.
   forms stack, buttons go full-width, modal fits mobile, no horizontal
   overflow (breakpoints 900px / 560px).
 - **Account settings:** change display name, change password.
-- **Features:** 4 job sources, Smart Score, Skill Gap
-  panel, resume tips, interview prep, 3 cover-letter styles, CSV export,
-  daily digest.
+- **Trust Score (Scam Shield):** every job gets a 0–100 genuineness
+  score beside its Smart Score, with red flags explained in simple words
+  (fee/deposit asked, WhatsApp-only contact, personal-email contact,
+  pay far above market for the role, vague company, pressure language,
+  guaranteed-job claims, documents asked upfront, unrealistic openings).
+  Rule-based, no API keys. Jobs can be sorted by Trust Score, the
+  dashboard/digest and CSV export include it, and Analytics shows the
+  average Trust Score plus how many jobs look risky (under 50).
+- **Check a Job (public, no login):** anyone can paste a job post — for
+  example a WhatsApp or Instagram forward — plus an optional company
+  name/link, and get a Trust Score with red flags, good signs and plain
+  advice. Shown on the landing page for visitors and as a nav page when
+  logged in. Pasted text is checked in memory only: never stored, never
+  sent anywhere.
+- **Features:** 4 job sources, Smart Score, Trust Score, Check a Job,
+  Skill Gap panel, resume tips, interview prep, 3 cover-letter styles,
+  CSV export, daily digest.
 
 ## How to use it (the short version)
 
@@ -61,8 +76,11 @@ your application pipeline — with zero pip dependencies and no API keys.
 3. On the Jobs page press **Fetch live jobs** — jobs arrive from Remotive,
    Arbeitnow, RemoteOK and Jobicy. Or paste any job URL in **Scrape job**.
 4. Read the jobs top-down by **Smart Score** (60% skill match + 20%
-   salary fit + 10% recency + 10% location fit). Open a job to see matched
-   and missing skills.
+   salary fit + 10% recency + 10% location fit) and check the **Trust
+   Score** beside it — under 50 means scam red flags were found, so read
+   them before applying. Open a job to see matched and missing skills.
+   Got a job forward on WhatsApp? Paste it into **Check a Job** first —
+   no login needed.
 5. For a job you like: **Cover letter** (Short / Detailed / Email),
    **Resume Tips** (including what NOT to claim), **Interview Prep**
    (5 likely questions + a tip each).
@@ -106,6 +124,11 @@ Local run: `python3 server.py` → http://localhost:8002.
 
 ## What is new
 
+- **Trust Score (Scam Shield) + Check a Job:** every job now shows a
+  0–100 Trust Score beside its Smart Score, with scam red flags in simple
+  words; anyone can paste a WhatsApp/Instagram job forward on the public
+  Check a Job page (no login) and get the same check. Rule-based, free,
+  pasted text never stored.
 - **4 job sources** (was 2): Remotive, Arbeitnow, **RemoteOK, Jobicy** — all free, no key.
 - **Smart Score** ranking (was plain match %): `60% skill match + 20% salary fit + 10% recency + 10% remote/location fit`. Both `match_pct` and `smart_score` are returned; jobs sort by Smart Score.
 - **Skill Gap panel**: in-demand skills live jobs ask for that are not on your profile, with 2 free learning links each (python.org, freeCodeCamp, MDN, W3Schools, Coursera, Git docs, etc.).

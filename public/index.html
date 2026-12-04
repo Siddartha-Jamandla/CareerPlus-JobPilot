@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="description" content="JobPilot by CareerPlus+ — find live remote jobs matched to your real skills, with cover letters, resume tips and interview prep.">
+<meta name="description" content="JobPilot by CareerPlus+ — find live remote jobs matched to your real skills, with a Trust Score scam check on every job, cover letters, resume tips and interview prep.">
 <title>JobPilot — by CareerPlus+</title>
 <script>
 /* Apply the saved theme before first paint (no flash). Default: Light. */
@@ -46,6 +46,7 @@
   <nav id="appNav" class="app-nav" hidden aria-label="JobPilot pages">
     <button type="button" data-page="dashboard" class="nav-btn active">Dashboard</button>
     <button type="button" data-page="jobs" class="nav-btn">Jobs</button>
+    <button type="button" data-page="check-job" class="nav-btn">Check a Job</button>
     <button type="button" data-page="analytics" class="nav-btn">Analytics</button>
     <button type="button" data-page="skill-gap" class="nav-btn">Skill Gap</button>
     <button type="button" data-page="profile" class="nav-btn">Profile</button>
@@ -64,6 +65,8 @@
       your real experience. No invented skills, ever.</p>
     <ul class="features">
       <li><b>Smart Score</b> — every job ranked by skill match, salary fit, freshness and remote fit</li>
+      <li><b>Trust Score (Scam Shield)</b> — every job checked for scam red flags like fees, WhatsApp-only contact and unrealistic pay</li>
+      <li><b>Check a Job</b> — paste any WhatsApp or Instagram job forward below and get a free trust check, no login needed</li>
       <li><b>4 live job sources</b> — Remotive, Arbeitnow, RemoteOK and Jobicy, plus scrape any job URL</li>
       <li><b>Apply with confidence</b> — 3 cover-letter styles, resume tips, interview prep and a full pipeline</li>
     </ul>
@@ -93,6 +96,16 @@
     <span id="registerMsg"></span>
   </form>
   <p id="authMsg" class="hint"></p>
+</section>
+
+<!-- Check a Job (Scam Shield): public, no login — for WhatsApp/Instagram forwards -->
+<section id="checkJobSection" class="card check-job-card" hidden>
+  <h2>Check a Job — is it genuine?</h2>
+  <p class="hint">Got a job or internship forward on WhatsApp or Instagram?
+    Paste it here and JobPilot checks it for scam red flags — fees,
+    WhatsApp-only contact, unrealistic pay and more. Free, no login.
+    Your text is checked on this server only and is not stored.</p>
+  <div id="checkJobLanding"></div>
 </section>
 
 <main id="appMain" hidden>
@@ -146,13 +159,14 @@
         <label>Sort by
           <select id="sortBy">
             <option value="smart">Smart Score (best first)</option>
+            <option value="trust">Trust Score (safest first)</option>
             <option value="newest">Newest first</option>
             <option value="salary">Salary (highest first)</option>
             <option value="match">Match % (best first)</option>
           </select>
         </label>
       </div>
-      <p class="hint">Smart Score = 60% skill match + 20% salary fit + 10% recency + 10% remote/location fit. Jobs are ranked by Smart Score. Sources: Remotive, Arbeitnow, RemoteOK, Jobicy.</p>
+      <p class="hint">Smart Score = 60% skill match + 20% salary fit + 10% recency + 10% remote/location fit. Trust Score = genuineness check (Scam Shield) — fees, WhatsApp-only contact, unrealistic pay and other red flags lower it. Jobs are ranked by Smart Score. Sources: Remotive, Arbeitnow, RemoteOK, Jobicy.</p>
     </section>
 
     <section>
@@ -163,6 +177,18 @@
         <p>Try clearing the search or lowering the minimum match, or fetch fresh live jobs.</p>
         <button type="button" id="jobsEmptyFetch">Fetch live jobs</button>
       </div>
+    </section>
+  </div>
+
+  <!-- Check a Job page (Scam Shield) -->
+  <div class="page" id="page-check-job" hidden>
+    <section class="card check-job-card">
+      <h2>Check a Job — is it genuine?</h2>
+      <p class="hint">Paste any job or internship post — for example a WhatsApp
+        or Instagram forward — and JobPilot checks it for scam red flags:
+        fees, WhatsApp-only contact, unrealistic pay and more. Your text is
+        checked on this server only and is not stored.</p>
+      <div id="checkJobPage"></div>
     </section>
   </div>
 

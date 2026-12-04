@@ -19,6 +19,13 @@ fallback.
 Smart Score = 60% skill match + 20% salary fit + 10% recency
                  + 10% remote/location fit.
 
+Trust Score (Scam Shield) = rule-based genuineness check on every job,
+shown beside the Smart Score, plus a public no-login "Check a Job"
+page (POST /api/check-job) where anyone can paste a job post — e.g. a
+WhatsApp/Instagram forward — and get a 0-100 trust score with the red
+flags explained in simple words. No API keys, no external calls, pasted
+text is never stored.
+
 Never invents skills, experience, grades or employers: cover letters,
 resume tips and interview prep use ONLY profile + job facts.
 
@@ -563,6 +570,346 @@ def smart_score(job, match_pct, profile):
     return score, {"salary_fit": sal, "recency": rec, "location_fit": loc}
 
 
+# ---------------------------------------------------------------- Trust Score (Scam Shield)
+# Rule-based genuineness check. It only reads the job data/text JobPilot
+# already has — no API keys, no external calls, nothing stored. The
+# strongest single signal: a genuine company NEVER asks a candidate to
+# pay a fee, deposit or "registration charge" to get a job/internship.
+KNOWN_JOB_BOARDS = ("remotive", "arbeitnow", "remoteok", "jobicy")
+GENERIC_COMPANY_NAMES = {
+    "", "unknown", "hr", "hr team", "company", "a company", "the company",
+    "a leading company", "leading company", "mnc", "a reputed company",
+    "reputed company", "our client", "client", "confidential", "na", "n/a",
+    "hiring", "recruitment", "jobs", "careers",
+}
+PERSONAL_EMAIL_DOMAINS = ("gmail.com", "yahoo.com", "yahoo.in", "outlook.com",
+                          "hotmail.com", "rediffmail.com", "protonmail.com",
+                          "icloud.com", "aol.com")
+OFFICIAL_PORTALS = ("linkedin.com", "internshala.com", "naukri.com",
+                    "indeed.com", "wellfound.com", "unstop.com", "shine.com",
+                    "foundit.in", "cutshort.io", "remotive.com",
+                    "arbeitnow.com", "remoteok.com", "jobicy.com",
+                    "glassdoor.", "greenhouse.io", "lever.co", "workable.com")
+SHORT_LINK_HOSTS = ("bit.ly", "tinyurl.com", "t.me", "wa.me", "goo.gl",
+                    "rb.gy", "cutt.ly", "shorturl.at", "is.gd")
+_FEE_PATTERNS = [
+    r"registration (?:fee|charges?)", r"security deposit", r"training fee",
+    r"processing fee", r"joining fee", r"kit fee", r"laptop fee",
+    r"refundable deposit", r"admission fee", r"enrol+ment fee",
+    r"course fee", r"deposit of (?:rs\.?|₹|inr)?\s*[\d,]+",
+    r"fee of (?:rs\.?|₹|inr)?\s*[\d,]+",
+    r"charges? (?:of )?(?:rs\.?|₹|inr)\s*[\d,]+",
+    r"pay (?:rs\.?|₹|inr)\s*[\d,]+", r"pay (?:the )?amount",
+    r"payment (?:required|needed|first|in advance)",
+    r"advance payment", r"pay to (?:join|apply|start|register)",
+    r"pay (?:first|now) (?:and|to) (?:join|start|get)",
+]
+_PRESSURE_PATTERNS = [
+    r"\burgent(?:ly)?\b", r"limited seats", r"hurry", r"apply today",
+    r"last chance", r"immediate joining", r"joining tomorrow",
+    r"only \d+ (?:seats|vacancies|openings) left", r"offer expires",
+    r"seats? filling fast", r"don't miss", r"do not miss",
+]
+_GUARANTEE_PATTERNS = [
+    r"guaranteed (?:job|placement|income|salary)", r"100% (?:placement|job|guarantee)",
+    r"no interview", r"without (?:any )?interview", r"direct joining",
+    r"confirmed job", r"job guarantee",
+]
+_DOCUMENT_PATTERNS = [
+    r"(?:send|share|submit|upload)[^.]{0,40}(?:aadhaar|aadhar|pan card|bank (?:account|details))",
+    r"(?:aadhaar|aadhar|pan card)[^.]{0,30}(?:before|for) (?:the )?(?:interview|joining|selection)",
+    r"bank (?:account )?details[^.]{0,30}(?:before|for) (?:the )?(?:interview|joining|selection)",
+]
+_EASY_MONEY_PATTERNS = [
+    r"earn money easily", r"easy money", r"earn from home",
+    r"work (?:only )?\d+ (?:hours?|hrs?) (?:a|per) day and earn",
+    r"no experience (?:needed|required)[^.]{0,40}earn",
+]
+_LOCATION_WORDS = ("remote", "work from home", "wfh", "hybrid", "on-site",
+                   "onsite", "hyderabad", "bangalore", "bengaluru", "chennai",
+                   "mumbai", "delhi", "pune", "warangal", "kolkata",
+                   "ahmedabad", "kochi", "india", "location")
+
+
+def _fee_asked(text):
+    """True if the text asks the candidate to pay. A negation right
+    before the fee phrase ("no registration fee") does not count."""
+    low = (text or "").lower()
+    for pat in _FEE_PATTERNS:
+        for m in re.finditer(pat, low):
+            before = low[max(0, m.start() - 24):m.start()]
+            if re.search(r"\b(no|zero|without|never|not)\s+(?:\w+\s+){0,2}$", before):
+                continue  # "no registration fee" — genuine wording
+            return True
+    return False
+
+
+def _emails_in(text):
+    return [e.rstrip(".") for e in
+            re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", (text or "").lower())]
+
+
+def _urls_in(text):
+    return re.findall(r"(?:https?://|www\.)[^\s<>\")']+", (text or "").lower())
+
+
+def _host_of(url):
+    m = re.search(r"(?:https?://|www\.)([^/\s:?#]+)", (url or "").lower())
+    return m.group(1) if m else ""
+
+
+def extract_monthly_inr_from_text(text):
+    """Best-effort monthly INR figure mentioned in free text (the largest
+    one — scams advertise the biggest number). Handles ₹X/month, X LPA,
+    ₹X lakh, ₹X per day and bare stipend amounts. None if not found."""
+    low = (text or "").lower().replace(",", "")
+    amounts = []
+    for m in re.finditer(r"([\d.]+)\s*(?:-|to)\s*([\d.]+)\s*lpa", low):
+        amounts.append(max(float(m.group(1)), float(m.group(2))) * 100000 / 12)
+    for m in re.finditer(r"(?<!\d)([\d.]+)\s*lpa", low):
+        amounts.append(float(m.group(1)) * 100000 / 12)
+    for m in re.finditer(r"([\d.]+)\s*lakh", low):
+        window = low[m.start():m.start() + 40]
+        amounts.append(float(m.group(1)) * 100000 / (12 if ("annum" in window or "year" in window) else 1))
+    for m in re.finditer(r"(?:₹|rs\.?|inr)\s*([\d.]+)\s*(?:per day|/day|daily)", low):
+        amounts.append(float(m.group(1)) * 26)
+    for m in re.finditer(r"(?:₹|rs\.?|inr)\s*([\d.]+)\s*(?:/-)?\s*(?:per month|/month|monthly|pm\b)", low):
+        amounts.append(float(m.group(1)))
+    for m in re.finditer(r"(?<!\d)([\d]{4,7})\s*(?:/-)?\s*(?:per month|/month|monthly)", low):
+        amounts.append(float(m.group(1)))
+    for m in re.finditer(r"(?:stipend|salary)[^0-9₹]{0,20}(?:₹|rs\.?|inr)?\s*([\d]{3,7})", low):
+        amounts.append(float(m.group(1)))
+    amounts = [a for a in amounts if a >= 500]
+    return max(amounts) if amounts else None
+
+
+def _trust_verdict(score):
+    if score >= 75:
+        return "Looks genuine"
+    if score >= 50:
+        return "Be careful — verify first"
+    if score >= 25:
+        return "High risk — likely a scam"
+    return "Almost certainly a scam"
+
+
+def trust_check(title="", company="", location="", salary="", url="",
+                description="", source="", pasted=False):
+    """Trust Score 0-100 with red/green flags in simple words.
+
+    pasted=True is the public Check-a-Job path (free text from a
+    WhatsApp/Instagram forward): missing location/duration/pay and a
+    missing website count against it, because a genuine forward usually
+    states them. Catalogue jobs (pasted=False) are not penalised for
+    fields the job boards simply do not provide.
+    """
+    text = f"{title} {company} {location} {salary} {description}"
+    low = text.lower()
+    red, green = [], []
+
+    def flag(label, detail, points):
+        red.append({"flag": label, "detail": detail, "points": points})
+
+    def good(label, points):
+        green.append({"flag": label, "points": points})
+
+    # --- money asked from the candidate: the biggest scam sign
+    if _fee_asked(text):
+        flag("Asks you to pay money",
+             "It asks for a fee, deposit or charges. Genuine companies "
+             "never charge candidates to get a job or internship.", 35)
+
+    # --- contact channels
+    emails = _emails_in(text)
+    personal = [e for e in emails if e.split("@")[-1] in PERSONAL_EMAIL_DOMAINS]
+    official = [e for e in emails if e.split("@")[-1] not in PERSONAL_EMAIL_DOMAINS]
+    urls = _urls_in(text) + ([url] if url else [])
+    hosts = [_host_of(u) for u in urls if _host_of(u)]
+    portal_link = any(any(p in h for p in OFFICIAL_PORTALS) for h in hosts)
+    short_link = any(any(s in h for s in SHORT_LINK_HOSTS) for h in hosts)
+    website_link = any(h and "example.com" not in h and
+                       not any(s in h for s in SHORT_LINK_HOSTS) for h in hosts)
+    has_phone = bool(re.search(r"(?:\+91[\s-]?)?[6-9]\d{9}\b", text))
+    whatsapp = "whatsapp" in low or "wa.me" in low
+    telegram = "telegram" in low or "t.me" in low
+    if (whatsapp or telegram) and has_phone and not official and not website_link:
+        flag("Contact only on WhatsApp/Telegram",
+             "You can only reach them on a personal number, with no "
+             "official email or website to verify who they are.", 15)
+    elif short_link and not website_link:
+        flag("Hidden apply link",
+             "The apply link is a shortened link, so you cannot see "
+             "where it really goes.", 10)
+    if personal and not official:
+        flag("Personal email contact",
+             "The contact email is a personal Gmail/Yahoo address, "
+             "not a company email.", 12)
+    elif personal and official:
+        flag("Personal email also listed",
+             "A personal email is listed along with the company email — "
+             "always write to the company email.", 4)
+    if official:
+        good("Company email given", 3)
+    if portal_link:
+        good("Apply link is a known job portal", 4)
+    elif website_link:
+        good("Website link given", 4)
+    elif pasted:
+        flag("No company website given",
+             "No official website or careers page is given, so you "
+             "cannot verify the company.", 8)
+
+    # --- company identity
+    company_clean = (company or "").strip().lower()
+    if company_clean in GENERIC_COMPANY_NAMES or len(company_clean) < 3:
+        if pasted and (official or website_link):
+            # No name stated, but a website/company email identifies them.
+            flag("Company name not stated",
+                 "The company name is not stated in the post — check that "
+                 "the website/email really belongs to a real company.", 5)
+        else:
+            flag("Company not named clearly",
+                 "The company name is missing or vague, so you cannot "
+                 "check who is actually hiring.", 15 if not pasted else 12)
+    else:
+        good("Company named clearly", 4)
+    if source in KNOWN_JOB_BOARDS:
+        good("Listed on a known job board", 5)
+
+    # --- pay realism (INR context; USD remote dev salaries are normal)
+    monthly = None
+    salary_low = str(salary or "").lower()
+    if salary and ("₹" in str(salary) or re.search(r"\brs\.?\b", salary_low)
+                   or "inr" in salary_low or "lpa" in salary_low
+                   or "lakh" in salary_low):
+        monthly = extract_monthly_inr_from_text(str(salary)) or parse_salary_monthly_inr(salary)
+    if monthly is None and pasted:
+        monthly = extract_monthly_inr_from_text(text)
+    if monthly is None and salary and re.search(
+            r"\b(data entry|typing|copy paste|form filling)\b", (title or "").lower()):
+        # Even a USD salary is a red flag for simple data-entry work.
+        monthly = parse_salary_monthly_inr(salary)
+    low_pay_role = bool(re.search(
+        r"\b(intern|internship|fresher|data entry|typing|copy paste|"
+        r"form filling|part[ -]time|trainee|student|bpo|telecaller|"
+        r"back office)\b", low))
+    very_low_pay_role = bool(re.search(
+        r"\b(data entry|typing|copy paste|form filling)\b", low))
+    if monthly:
+        if (low_pay_role and monthly > 100000) or (very_low_pay_role and monthly > 60000):
+            flag("Pay far too high for this role",
+                 "The pay promised is far above what this role normally "
+                 "pays. Very high pay for simple work is a common trick "
+                 "to attract students.", 25)
+        elif (low_pay_role and monthly > 50000) or (very_low_pay_role and monthly > 30000):
+            flag("Pay high for this role",
+                 "The pay is much higher than this role normally pays — "
+                 "verify the company carefully before trusting it.", 15)
+        elif monthly > 300000 and re.search(r"\b(fresher|student)\b", low):
+            flag("Pay far too high for a fresher role",
+                 "The pay promised is unrealistic for a fresher/student "
+                 "role.", 15)
+        else:
+            good("Pay stated clearly", 3)
+    elif pasted:
+        flag("Pay not stated",
+             "The post does not clearly state the stipend or salary.", 5)
+
+    # --- pressure, guarantees, documents, easy money
+    if any(re.search(p, low) for p in _PRESSURE_PATTERNS):
+        flag("Pressure to apply fast",
+             "Words like 'urgent' and 'limited seats' push you to decide "
+             "without checking. Genuine hiring does not rush you.", 6)
+    if any(re.search(p, low) for p in _GUARANTEE_PATTERNS):
+        flag("Guaranteed job / no interview",
+             "Promising a confirmed job without a proper interview is a "
+             "scam pattern.", 12)
+    if any(re.search(p, low) for p in _DOCUMENT_PATTERNS):
+        flag("Documents asked upfront",
+             "Asking for Aadhaar, PAN or bank details before selection "
+             "is unsafe. Genuine companies ask only after you are selected.", 12)
+    if any(re.search(p, low) for p in _EASY_MONEY_PATTERNS):
+        flag("Easy-money language",
+             "'Earn easily from home' style wording is used by scams "
+             "targeting students.", 6)
+    m = re.search(r"(\d{3,})\s*(?:openings|vacancies|positions|seats)", low)
+    if m and int(m.group(1)) >= 200:
+        flag("Unrealistic number of openings",
+             "Hundreds of openings for one role is not how genuine "
+             "hiring works.", 10)
+
+    # --- completeness
+    if location and str(location).strip():
+        good("Location stated", 3)
+    elif pasted and any(w in low for w in _LOCATION_WORDS):
+        good("Location stated", 3)
+    elif pasted:
+        flag("Location not stated",
+             "The post does not say where the work is (remote or which city).", 6)
+    else:
+        flag("Location not stated",
+             "The listing does not state a location.", 4)
+    if pasted:
+        if re.search(r"duration|\d+\s*(?:months?|weeks?)\b", low):
+            good("Duration stated", 2)
+        else:
+            flag("Duration not stated",
+                 "The post does not say how long the role lasts.", 5)
+    if len(description or "") >= 400:
+        good("Detailed description", 2)
+    elif pasted and len(description or "") < 200:
+        flag("Very little detail",
+             "The post gives very little detail about the actual work.", 6)
+
+    score = 85 - sum(f["points"] for f in red) + min(15, sum(g["points"] for g in green))
+    score = max(0, min(100, round(score)))
+    advice = []
+    if any(f["flag"] == "Asks you to pay money" for f in red):
+        advice.append("Never pay any fee, deposit or charges to get a job "
+                      "or internship — genuine companies do not charge candidates.")
+    if score < 50:
+        advice.append("Do not share Aadhaar, PAN or bank details, and do not "
+                      "pay anything. Verify the company on its official "
+                      "website before replying.")
+    elif score < 75:
+        advice.append("Verify the company on its official website or LinkedIn "
+                      "page before applying, and never pay any fee.")
+    else:
+        advice.append("This looks genuine, but still apply only through the "
+                      "official website or portal, and never pay any fee.")
+    return {"trust_score": score, "trust_verdict": _trust_verdict(score),
+            "red_flags": red, "green_flags": green, "advice": advice}
+
+
+def job_trust(job):
+    """Trust Score for a catalogue job dict/row."""
+    return trust_check(title=job.get("title", ""), company=job.get("company", ""),
+                       location=job.get("location", ""), salary=job.get("salary", ""),
+                       url=job.get("url", ""), description=job.get("description", ""),
+                       source=job.get("source", ""), pasted=False)
+
+
+def check_pasted_job(text, company="", link=""):
+    """Trust Score for a pasted job post (public Check a Job page).
+    The text is checked in memory only — never stored, never sent out."""
+    text = (text or "").strip()[:20000]
+    company = (company or "").strip()[:120]
+    link = (link or "").strip()[:500]
+    if not company:
+        m = re.search(r"(?:company|organisation|organization)\s*[:\-]\s*([^\n,]{3,60})",
+                      text, re.I)
+        if not m:
+            m = re.search(r"\bat\s+([A-Z][\w&.'-]{2,}(?:\s+[A-Z][\w&.'-]{2,}){0,3})"
+                          r"\s*(?:\(|,|\n| is hiring| -| —)", text)
+        if not m:
+            m = re.search(r"^([A-Z][\w&.'-]{2,}(?:\s+[A-Z][\w&.'-]{2,}){0,3})\s+is hiring",
+                          text, re.M)
+        if m:
+            company = m.group(1).strip()
+    return trust_check(title="", company=company, location="", salary="",
+                       url=link, description=text, source="", pasted=True)
+
+
 def job_dict(row, skills=None, profile=None, user_id=None):
     d = dict(row)
     if profile is None:
@@ -577,6 +924,11 @@ def job_dict(row, skills=None, profile=None, user_id=None):
     score, breakdown = smart_score(d, pct, profile)
     d["smart_score"] = score
     d["score_breakdown"] = breakdown
+    trust = job_trust(d)
+    d["trust_score"] = trust["trust_score"]
+    d["trust_verdict"] = trust["trust_verdict"]
+    d["trust_red_flags"] = trust["red_flags"]
+    d["trust_green_flags"] = trust["green_flags"]
     if user_id:
         with db() as conn:
             st = conn.execute(
@@ -981,6 +1333,7 @@ def build_digest(profile, user_id):
     slim = lambda j: {"id": j["id"], "title": j["title"], "company": j["company"],
                       "location": j["location"], "salary": j["salary"],
                       "match_pct": j["match_pct"], "smart_score": j["smart_score"],
+                      "trust_score": j["trust_score"], "trust_verdict": j["trust_verdict"],
                       "status": j["status"], "url": j["url"],
                       "posted_date": j["posted_date"]}
     return {"date": now.date().isoformat(), "total_jobs": len(jobs),
@@ -1167,10 +1520,11 @@ class Handler(SimpleHTTPRequestHandler):
                 buf = io.StringIO()
                 w = csv.writer(buf)
                 w.writerow(["title", "company", "location", "salary", "match_pct",
-                            "smart_score", "status", "url"])
+                            "smart_score", "trust_score", "status", "url"])
                 for j in jobs:
                     w.writerow([j["title"], j["company"], j["location"], j["salary"],
-                                j["match_pct"], j["smart_score"], j["status"], j["url"]])
+                                j["match_pct"], j["smart_score"], j["trust_score"],
+                                j["status"], j["url"]])
                 return self._send_text(200, buf.getvalue(), "text/csv; charset=utf-8",
                                        "jobs-pipeline.csv")
             if path == "/api/jobs":
@@ -1217,6 +1571,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "total_jobs": len(jobs),
                     "avg_match_pct": round(sum(j["match_pct"] for j in jobs) / len(jobs), 1) if jobs else 0,
                     "avg_smart_score": round(sum(j["smart_score"] for j in jobs) / len(jobs), 1) if jobs else 0,
+                    "avg_trust_score": round(sum(j["trust_score"] for j in jobs) / len(jobs), 1) if jobs else 0,
+                    "risky_jobs": sum(1 for j in jobs if j["trust_score"] < 50),
                     "applied_count": len(applied),
                     "by_status": {s: sum(1 for j in jobs if j["status"] == s) for s in STATUSES},
                     "jobs_by_source": {r["source"]: r["c"] for r in by_source},
@@ -1296,6 +1652,16 @@ class Handler(SimpleHTTPRequestHandler):
                         conn.commit()
                 return self._send_json(200, {"ok": True},
                                        cookies=[self._clear_session_cookie()])
+            if path == "/api/check-job":
+                # Public Scam Shield checker — no login, nothing stored,
+                # no external calls. For WhatsApp/Instagram job forwards.
+                data = self._read_json()
+                text = str(data.get("text") or "").strip()
+                if len(text) < 30:
+                    return self._send_json(400, {"error": "Paste the full job post "
+                                                  "(at least a few lines) so it can be checked."})
+                result = check_pasted_job(text, data.get("company"), data.get("link"))
+                return self._send_json(200, result)
             if path == "/api/auth/change-password":
                 user = self._require_auth()
                 if not user:
