@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://careerplusjobpilot.pythonanywhere.com/sitemap.xml

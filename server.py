@@ -1383,6 +1383,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self._security_headers()
         for c in (cookies or []):
             self.send_header("Set-Cookie", c)
         self.end_headers()
@@ -1443,6 +1444,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self._security_headers()
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
@@ -1455,6 +1457,36 @@ class Handler(SimpleHTTPRequestHandler):
             return {}
 
     # -- routes
+
+    def _security_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'")
+
+    def do_HEAD(self):
+        # HEAD mirrors GET headers without a body (link checkers and
+        # SiteScore use it; otherwise BaseHTTPRequestHandler -> 501).
+        real_wfile = self.wfile
+        captured = []
+        class _Capture:
+            def write(self, data):
+                captured.append(data)
+                return len(data)
+            def flush(self):
+                pass
+        self.wfile = _Capture()
+        try:
+            self.do_GET()
+        finally:
+            self.wfile = real_wfile
+        raw = b"".join(captured)
+        head = raw.split(b"\r\n\r\n", 1)[0] + b"\r\n\r\n"
+        real_wfile.write(head)
+        real_wfile.flush()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path, qs = parsed.path, urllib.parse.parse_qs(parsed.query)
@@ -1584,6 +1616,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._serve_file(PUBLIC / "index.html", "text/html")
             if path.startswith("/app.js"):
                 return self._serve_file(PUBLIC / "app.js", "text/javascript")
+            if path == "/robots.txt":
+                return self._serve_file(PUBLIC / "robots.txt", "text/plain")
+            if path == "/sitemap.xml":
+                return self._serve_file(PUBLIC / "sitemap.xml", "application/xml")
             if path.startswith("/styles.css"):
                 return self._serve_file(PUBLIC / "styles.css", "text/css")
             return self._send_json(404, {"error": "not found"})
@@ -1597,6 +1633,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self._security_headers()
         self.end_headers()
         self.wfile.write(data)
 
