@@ -387,6 +387,7 @@ def init_db():
                     (j["source"], j["title"], j["company"], j["location"], j["salary"],
                      j["url"], j["posted_date"], j["description"], now))
         conn.commit()
+        purge_scam_jobs(conn)
 
 
 def get_user(user_id):
@@ -603,6 +604,13 @@ _FEE_PATTERNS = [
     r"payment (?:required|needed|first|in advance)",
     r"advance payment", r"pay to (?:join|apply|start|register)",
     r"pay (?:first|now) (?:and|to) (?:join|start|get)",
+    r"(?:id card|uniform|medical|offer letter|verification|background check|"
+    r"documentation|file|form|exam|test|interview) (?:fee|charges?)",
+    r"buy (?:our|the) (?:course|training|kit|laptop|software)",
+    r"(?:purchase|buy)[^.]{0,30}(?:to (?:join|start|get (?:the )?job))",
+    r"pay (?:via|through|on) (?:upi|gpay|google pay|phonepe|paytm)",
+    r"(?:upi|gpay|phonepe|paytm) (?:id|number)[^.]{0,30}(?:pay|payment|send)",
+    r"send (?:rs\.?|₹|inr|money|amount)",
 ]
 _PRESSURE_PATTERNS = [
     r"\burgent(?:ly)?\b", r"limited seats", r"hurry", r"apply today",
@@ -625,6 +633,32 @@ _EASY_MONEY_PATTERNS = [
     r"work (?:only )?\d+ (?:hours?|hrs?) (?:a|per) day and earn",
     r"no experience (?:needed|required)[^.]{0,40}earn",
 ]
+_SECRET_PATTERNS = [
+    r"\botp\b", r"upi pin", r"atm pin", r"\bcvv\b",
+    r"(?:share|send|tell)[^.]{0,30}(?:password|pin code|verification code)",
+]
+_TASK_SCAM_PATTERNS = [
+    r"(?:like|rate|review)[^.]{0,30}(?:videos?|hotels?|products?)[^.]{0,30}(?:earn|paid|money)",
+    r"prepaid tasks?", r"task (?:income|commission|recharge)",
+    r"recharge[^.]{0,30}(?:earn|commission|refund|profit)",
+    r"(?:deposit|transfer)[^.]{0,30}(?:cheque|check)[^.]{0,30}(?:earn|commission)",
+    r"use your (?:bank )?account[^.]{0,40}(?:transfer|receive|commission)",
+    r"(?:reship|re-ship|receive parcels?|forward parcels?)",
+    r"pay(?:ment)? (?:in|via|through) (?:crypto|usdt|bitcoin|gift cards?)",
+    r"gift cards?[^.]{0,30}(?:pay|payment|send|buy)",
+]
+_SELECTED_PATTERNS = [
+    r"selected without (?:applying|interview|application)",
+    r"you (?:are|have been) selected[^.]{0,40}(?:pay|fee|deposit|whatsapp)",
+    r"offer letter[^.]{0,30}(?:pay|fee|charges?)",
+    r"interview (?:on|via|through) whatsapp (?:chat|only)",
+    r"chat interview only",
+]
+_BIG_BRANDS = ("google", "amazon", "microsoft", "tcs", "infosys", "wipro",
+               "accenture", "cognizant", "flipkart", "paytm", "phonepe",
+               "hcltech", "capgemini", "ibm", "oracle", "meta", "netflix")
+_FREE_HOSTING = ("blogspot.", "wordpress.com", "wixsite.com", "sites.google.",
+                 "weebly.com", "000webhost", "github.io")
 _LOCATION_WORDS = ("remote", "work from home", "wfh", "hybrid", "on-site",
                    "onsite", "hyderabad", "bangalore", "bengaluru", "chennai",
                    "mumbai", "delhi", "pune", "warangal", "kolkata",
@@ -832,6 +866,35 @@ def trust_check(title="", company="", location="", salary="", url="",
         flag("Easy-money language",
              "'Earn easily from home' style wording is used by scams "
              "targeting students.", 6)
+    if any(re.search(p, low) for p in _SECRET_PATTERNS):
+        flag("Asks for OTP / PIN / password",
+             "No genuine employer ever asks for an OTP, UPI PIN, CVV or "
+             "password. Sharing it can empty your bank account.", 30)
+    if any(re.search(p, low) for p in _TASK_SCAM_PATTERNS):
+        flag("Task / prepaid / money-transfer scam pattern",
+             "Earning by liking videos, prepaid tasks, recharges, gift "
+             "cards, crypto or moving money through your account is a "
+             "known scam, not a job.", 25)
+    if any(re.search(p, low) for p in _SELECTED_PATTERNS):
+        flag("Selected without a real process",
+             "Being 'selected' without applying or a real interview, or "
+             "paying for an offer letter, is a scam pattern.", 15)
+    brand = next((b for b in _BIG_BRANDS if re.search(r"\b" + b + r"\b", low)), None)
+    brand_domain_ok = any(b in h for b in _BIG_BRANDS for h in hosts) or \
+        any(any(b in e.split("@")[-1] for b in _BIG_BRANDS) for e in official)
+    if brand and pasted and not brand_domain_ok and (personal or whatsapp or telegram):
+        flag("Big company name, unofficial contact",
+             f"It uses the name '{brand.title()}' but contact is a personal "
+             "email/WhatsApp, not that company's official domain — likely "
+             "impersonation.", 20)
+    if any(any(f in h for f in _FREE_HOSTING) for h in hosts) and pasted:
+        flag("Free-hosting website",
+             "The 'company website' is on free hosting (Blogspot/Wix/"
+             "Google Sites style), which anyone can create in minutes.", 8)
+    if re.search(r"\b(?:10th|12th) pass\b", low) and monthly and monthly > 40000:
+        flag("Very high pay, no qualification",
+             "Very high pay offered for 10th/12th pass with no skills is "
+             "a common student-targeting trick.", 12)
     m = re.search(r"(\d{3,})\s*(?:openings|vacancies|positions|seats)", low)
     if m and int(m.group(1)) >= 200:
         flag("Unrealistic number of openings",
@@ -879,6 +942,33 @@ def trust_check(title="", company="", location="", salary="", url="",
                       "official website or portal, and never pay any fee.")
     return {"trust_score": score, "trust_verdict": _trust_verdict(score),
             "red_flags": red, "green_flags": green, "advice": advice}
+
+
+SCAM_TRUST_MIN = 50  # below this = scam/high-risk: never added, deleted if present
+
+
+def is_scam_job(job):
+    """True if a job dict/row fails the Trust Score gate (<50)."""
+    return job_trust(dict(job))["trust_score"] < SCAM_TRUST_MIN
+
+
+def remove_scam_jobs(jobs):
+    """Split job_dicts into (kept, removed_count) — scam jobs removed."""
+    kept = [j for j in jobs if j.get("trust_score", 100) >= SCAM_TRUST_MIN]
+    return kept, len(jobs) - len(kept)
+
+
+def purge_scam_jobs(conn):
+    """Delete every already-stored job that fails the Trust Score gate.
+    Runs on every startup, so existing scam jobs are removed too."""
+    rows = conn.execute("SELECT * FROM jobs").fetchall()
+    bad = [r["id"] for r in rows if is_scam_job(r)]
+    for job_id in bad:
+        conn.execute("DELETE FROM job_status WHERE job_id=?", (job_id,))
+        conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+    if bad:
+        conn.commit()
+    return len(bad)
 
 
 def job_trust(job):
@@ -950,7 +1040,11 @@ def visible_jobs_query(user_id):
 
 def upsert_job(job, user_id=None):
     """Shared catalogue jobs get user_id NULL (visible to everyone);
-    a user's own scraped job gets their user_id (private to them)."""
+    a user's own scraped job gets their user_id (private to them).
+    Scam Shield gate: every job is trust-checked BEFORE it is added,
+    every time — scam/high-risk jobs (Trust Score < 50) are refused."""
+    if is_scam_job(job):
+        return 0
     with _lock, db() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO jobs (source,title,company,location,salary,url,"
@@ -1311,7 +1405,8 @@ def build_digest(profile, user_id):
     with db() as conn:
         sql, params = visible_jobs_query(user_id)
         rows = conn.execute(sql, params).fetchall()
-    jobs = [job_dict(r, skills, profile, user_id) for r in rows]
+    jobs, scam_removed = remove_scam_jobs(
+        [job_dict(r, skills, profile, user_id) for r in rows])
     new_jobs, old_jobs = [], []
     for j in jobs:
         try:
@@ -1337,6 +1432,7 @@ def build_digest(profile, user_id):
                       "status": j["status"], "url": j["url"],
                       "posted_date": j["posted_date"]}
     return {"date": now.date().isoformat(), "total_jobs": len(jobs),
+            "scam_removed": scam_removed,
             "new_jobs_last_24h": [slim(j) for j in new_jobs],
             "new_count": len(new_jobs),
             "top_5_by_smart_score": [slim(j) for j in top5],
@@ -1546,7 +1642,8 @@ class Handler(SimpleHTTPRequestHandler):
                 with db() as conn:
                     sql, params = visible_jobs_query(user["id"])
                     rows = conn.execute(sql, params).fetchall()
-                jobs = [job_dict(r, skills, profile, user["id"]) for r in rows]
+                jobs, _removed = remove_scam_jobs(
+                    [job_dict(r, skills, profile, user["id"]) for r in rows])
                 if fmt == "json":
                     return self._send_json(200, {"jobs": jobs, "count": len(jobs)})
                 buf = io.StringIO()
@@ -1581,8 +1678,10 @@ class Handler(SimpleHTTPRequestHandler):
                 if min_salary:
                     jobs = [j for j in jobs
                             if (parse_salary_monthly_inr(j.get("salary")) or 0) >= min_salary]
+                jobs, scam_removed = remove_scam_jobs(jobs)
                 jobs.sort(key=lambda j: j["smart_score"], reverse=True)
-                return self._send_json(200, {"jobs": jobs, "count": len(jobs)})
+                return self._send_json(200, {"jobs": jobs, "count": len(jobs),
+                                             "scam_removed": scam_removed})
             if path == "/api/analytics":
                 skills = profile_skills(profile)
                 with db() as conn:
@@ -1596,7 +1695,8 @@ class Handler(SimpleHTTPRequestHandler):
                         "SELECT substr(applied_at,1,10) d, COUNT(*) c FROM job_status"
                         " WHERE user_id=? AND applied_at IS NOT NULL GROUP BY d ORDER BY d",
                         (user["id"],)).fetchall()
-                jobs = [job_dict(r, skills, profile, user["id"]) for r in rows]
+                jobs, scam_removed = remove_scam_jobs(
+                    [job_dict(r, skills, profile, user["id"]) for r in rows])
                 missing = Counter(s for j in jobs for s in j["missing_skills"])
                 applied = [j for j in jobs if j["status"] != "Saved"]
                 return self._send_json(200, {
@@ -1604,7 +1704,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "avg_match_pct": round(sum(j["match_pct"] for j in jobs) / len(jobs), 1) if jobs else 0,
                     "avg_smart_score": round(sum(j["smart_score"] for j in jobs) / len(jobs), 1) if jobs else 0,
                     "avg_trust_score": round(sum(j["trust_score"] for j in jobs) / len(jobs), 1) if jobs else 0,
-                    "risky_jobs": sum(1 for j in jobs if j["trust_score"] < 50),
+                    "risky_jobs": 0,
+                    "scam_removed": scam_removed,
                     "applied_count": len(applied),
                     "by_status": {s: sum(1 for j in jobs if j["status"] == s) for s in STATUSES},
                     "jobs_by_source": {r["source"]: r["c"] for r in by_source},
@@ -1772,6 +1873,11 @@ class Handler(SimpleHTTPRequestHandler):
                 if not url.startswith(("http://", "https://")):
                     return self._send_json(400, {"error": "provide a valid http(s) job URL"})
                 job = scrape_job(url)
+                if is_scam_job(job):
+                    return self._send_json(422, {
+                        "error": "Scam Shield blocked this job — it looks "
+                                 "like a scam, so it was not added.",
+                        "trust_score": job_trust(job)["trust_score"]})
                 upsert_job(job, user_id=user["id"])
                 with db() as conn:
                     row = conn.execute("SELECT * FROM jobs WHERE url=?", (url,)).fetchone()
