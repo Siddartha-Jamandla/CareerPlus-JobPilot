@@ -33,6 +33,9 @@ Demo/admin login details are not published — change them before sharing
 a live link.
 """
 import csv
+import ipaddress
+import socket
+import time
 import hashlib
 import hmac
 import html
@@ -55,7 +58,7 @@ BASE = Path(__file__).resolve().parent
 DB_PATH = BASE / "jobs.db"
 PUBLIC = BASE / "public"
 PORT = int(os.environ.get("PORT", "8002"))
-VERSION = "1.0"
+VERSION = "1.1"
 
 # ---------------------------------------------------------------- skills
 # Profile skills are Siddartha's real skills only (from his resume).
@@ -236,9 +239,13 @@ def db():
 
 # ---------------------------------------------------------------- auth
 DEMO_EMAIL = "demo@careerplus.plus"
-DEMO_PASSWORD = "Demo@CareerPlus26"
 ADMIN_EMAIL = "admin@careerplus.plus"
-ADMIN_PASSWORD = "Admin@CareerPlus26!"
+# Seeded-account passwords come from the environment only, never from
+# code. Without JOBPILOT_DEMO_PASSWORD / JOBPILOT_ADMIN_PASSWORD the
+# seeded accounts are locked with a random password on every startup,
+# so no known/shared credential can ever sign in to a live deploy.
+def _seeded_password(env_name):
+    return os.environ.get(env_name) or secrets.token_urlsafe(32)
 
 
 
@@ -284,13 +291,12 @@ def _create_session(user_id):
 def _ensure_demo_user(conn):
     row = conn.execute("SELECT id, password_hash FROM users WHERE email=?", (DEMO_EMAIL,)).fetchone()
     if row:
-        if verify_password("demo1234", row[1]):
-            conn.execute("UPDATE users SET password_hash=? WHERE id=?",
-                         (hash_password(DEMO_PASSWORD), row[0]))
+        conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                     (hash_password(_seeded_password("JOBPILOT_DEMO_PASSWORD")), row[0]))
         return row[0]
     cur = conn.execute(
         "INSERT INTO users (name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
-        (SEED_PROFILE["name"], DEMO_EMAIL, hash_password(DEMO_PASSWORD),
+        (SEED_PROFILE["name"], DEMO_EMAIL, hash_password(_seeded_password("JOBPILOT_DEMO_PASSWORD")),
          datetime.now(timezone.utc).isoformat()))
     return cur.lastrowid
 
@@ -300,13 +306,12 @@ def _ensure_admin_user(conn):
     if row:
         if not row["is_admin"]:
             conn.execute("UPDATE users SET is_admin=1 WHERE id=?", (row["id"],))
-        if verify_password("admin1234", row["password_hash"]):
-            conn.execute("UPDATE users SET password_hash=? WHERE id=?",
-                         (hash_password(ADMIN_PASSWORD), row["id"]))
+        conn.execute("UPDATE users SET password_hash=? WHERE id=?",
+                     (hash_password(_seeded_password("JOBPILOT_ADMIN_PASSWORD")), row["id"]))
         return row["id"]
     cur = conn.execute(
         "INSERT INTO users (name, email, password_hash, is_admin, created_at) VALUES (?, ?, ?, 1, ?)",
-        ("CareerPlus+ Admin", ADMIN_EMAIL, hash_password(ADMIN_PASSWORD),
+        ("CareerPlus+ Admin", ADMIN_EMAIL, hash_password(_seeded_password("JOBPILOT_ADMIN_PASSWORD")),
          datetime.now(timezone.utc).isoformat()))
     return cur.lastrowid
 
@@ -409,9 +414,9 @@ def get_user_by_email(email):
 
 def register_user(name, email, password):
     name, email = (name or "").strip(), (email or "").strip().lower()
-    if not name:
-        raise ValueError("name is required")
-    if "@" not in email or "." not in email.split("@")[-1]:
+    if not name or len(name) > 80:
+        raise ValueError("name is required (max 80 characters)")
+    if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise ValueError("enter a valid email address")
     if not is_strong_password(password):
         raise ValueError("password must be at least 8 characters, with a letter and a number")
@@ -463,7 +468,7 @@ def match_job(job_text, skills=None, profile=None):
     text = (job_text or "").lower()
     matched, missing = [], []
     for skill in skills:
-        patterns = SKILL_PATTERNS.get(skill, [re.escape(skill.lower())])
+        patterns = SKILL_PATTERNS.get(skill, [r"(?<![a-z0-9])" + re.escape(skill.lower()) + r"(?![a-z0-9])"])
         hit = any(re.search(p, text) for p in patterns)
         (matched if hit else missing).append(skill)
     pct = round(100 * len(matched) / len(skills)) if skills else 0
@@ -1019,6 +1024,7 @@ def job_dict(row, skills=None, profile=None, user_id=None):
     d["trust_verdict"] = trust["trust_verdict"]
     d["trust_red_flags"] = trust["red_flags"]
     d["trust_green_flags"] = trust["green_flags"]
+    d["status"], d["notes"], d["applied_at"] = "Saved", "", None
     if user_id:
         with db() as conn:
             st = conn.execute(
@@ -1045,12 +1051,23 @@ def upsert_job(job, user_id=None):
     every time — scam/high-risk jobs (Trust Score < 50) are refused."""
     if is_scam_job(job):
         return 0
+    if not str(job.get("url") or "").startswith(("http://", "https://")):
+        return 0
     with _lock, db() as conn:
+        exists = conn.execute("SELECT id FROM jobs WHERE url=?", (job["url"],)).fetchone()
+        if exists:
+            conn.execute(
+                "UPDATE jobs SET source=?,title=?,company=?,location=?,salary=?,"
+                "posted_date=?,description=? WHERE id=?",
+                (job["source"], job["title"], job["company"], job["location"],
+                 str(job["salary"] or ""), job["posted_date"], job["description"], exists[0]))
+            conn.commit()
+            return 0
         conn.execute(
             "INSERT OR IGNORE INTO jobs (source,title,company,location,salary,url,"
             "posted_date,description,created_at,user_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (job["source"], job["title"], job["company"], job["location"],
-             job["salary"], job["url"], job["posted_date"], job["description"],
+             str(job["salary"] or ""), job["url"], job["posted_date"], job["description"],
              datetime.now(timezone.utc).isoformat(), user_id))
         conn.commit()
         return conn.execute("SELECT changes()").fetchone()[0]
@@ -1097,9 +1114,14 @@ def _strip_html(s):
 
 def _date_str(value):
     """Normalise a posted date: ISO string, or an epoch int (Arbeitnow)."""
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value, tz=timezone.utc).date().isoformat()
-    return (str(value or ""))[:10]
+    try:
+        if isinstance(value, (int, float)):
+            d = datetime.fromtimestamp(value, tz=timezone.utc).date()
+        else:
+            d = datetime.strptime(str(value or "")[:10], "%Y-%m-%d").date()
+    except (ValueError, OverflowError, OSError):
+        return ""
+    return "" if d > datetime.now(timezone.utc).date() else d.isoformat()
 
 
 def fetch_remote_jobs():
@@ -1125,7 +1147,7 @@ def fetch_remote_jobs():
                         "description": _strip_html(item.get("description", ""))[:4000],
                     })
     except Exception as e:  # noqa: BLE001 - offline / API down -> seeded fallback
-        errors["remotive"] = str(e)
+        errors["remotive"] = "Remotive could not be reached (blocked or offline); existing jobs kept."
     # Arbeitnow — no key.
     try:
         data = _get_json("https://www.arbeitnow.com/api/job-board-api")
@@ -1141,7 +1163,7 @@ def fetch_remote_jobs():
                     "description": _strip_html(item.get("description", ""))[:4000],
                 })
     except Exception as e:  # noqa: BLE001
-        errors["arbeitnow"] = str(e)
+        errors["arbeitnow"] = "Arbeitnow could not be reached (blocked or offline); existing jobs kept."
     # RemoteOK — no key. Returns a JSON list of job dicts; the first
     # element can be a legal notice, so only dicts with a position count.
     # Fields: position, company, location, salary_min/max, url (full URL),
@@ -1157,7 +1179,10 @@ def fetch_remote_jobs():
                 url = "https://remoteok.com" + url
             if not url:
                 continue
-            sal_min, sal_max = item.get("salary_min"), item.get("salary_max")
+            def _num(v):
+                try: return int(float(str(v).replace(",", "")))
+                except (TypeError, ValueError): return 0
+            sal_min, sal_max = _num(item.get("salary_min")), _num(item.get("salary_max"))
             salary = ""
             if sal_min or sal_max:
                 if sal_min and sal_max:
@@ -1174,7 +1199,7 @@ def fetch_remote_jobs():
                 "description": _strip_html(item.get("description", ""))[:4000],
             })
     except Exception as e:  # noqa: BLE001
-        errors["remoteok"] = str(e)
+        errors["remoteok"] = "RemoteOK could not be reached (blocked or offline); existing jobs kept."
     # Jobicy — no key. Returns {"jobs": [...]} with jobTitle, companyName,
     # jobGeo, jobLevel, pubDate, url, jobDescription, jobType.
     try:
@@ -1194,18 +1219,54 @@ def fetch_remote_jobs():
                 "description": _strip_html(item.get("jobDescription") or item.get("description", ""))[:4000],
             })
     except Exception as e:  # noqa: BLE001
-        errors["jobicy"] = str(e)
-    with db() as conn:
+        errors["jobicy"] = "Jobicy could not be reached (blocked or offline); existing jobs kept."
+    # Prune stale shared listings (>90 days, not in anyone's pipeline)
+    # so the catalogue never fills with dead postings.
+    cutoff = (datetime.now(timezone.utc).date() - timedelta(days=90)).isoformat()
+    with _lock, db() as conn:
+        stale = [r[0] for r in conn.execute(
+            "SELECT id FROM jobs WHERE user_id IS NULL AND source != 'seed'"
+            " AND posted_date != '' AND posted_date < ? AND id NOT IN"
+            " (SELECT job_id FROM job_status WHERE status != 'Saved')", (cutoff,))]
+        for jid in stale:
+            conn.execute("DELETE FROM job_status WHERE job_id=?", (jid,))
+            conn.execute("DELETE FROM jobs WHERE id=?", (jid,))
+        conn.commit()
         total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-    return {"added": added, "total_jobs": total, "errors": errors,
+    return {"added": added, "total_jobs": total, "errors": errors, "pruned_stale": len(stale),
             "sources": ["remotive", "arbeitnow", "remoteok", "jobicy"],
             "fetched_from_live_apis": not errors or added > 0}
 
 
+def _assert_public_url(url):
+    """SSRF guard: only http(s) URLs whose host resolves to public IPs."""
+    parts = urllib.parse.urlparse(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("provide a valid http(s) job URL")
+    if parts.username or parts.password:
+        raise ValueError("URLs with embedded credentials are not allowed")
+    try:
+        infos = socket.getaddrinfo(parts.hostname, None)
+    except OSError:
+        raise ValueError("that site could not be reached — check the URL and try again")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise ValueError("that URL points to a private address and cannot be scraped")
+
+
 def scrape_job(url):
+    _assert_public_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 JobPilot/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw = resp.read().decode("utf-8", "replace")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            _assert_public_url(resp.geturl())  # redirect target check
+            raw = resp.read(2_000_000).decode("utf-8", "replace")
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("that page could not be fetched — the site may block "
+                         "automated access. Paste the job text into Check a Job instead.")
     def meta(name):
         m = re.search(r'<meta[^>]+(?:property|name)=["\']' + re.escape(name) +
                       r'["\'][^>]+content=["\']([^"\']+)["\']', raw, re.I)
@@ -1240,34 +1301,35 @@ def build_cover_letter(profile, job, variant="detailed"):
     pct, matched, _ = match_job(f"{job['title']} {job.get('description','')}",
                                 profile_skills(profile), profile)
     skills_txt = ", ".join(matched) if matched else "the skills listed on my resume"
-    name = profile["name"]
+    name = profile["name"] or "the applicant"
+    exp = f", {profile['experience_level']}" if profile.get("experience_level") else ""
+    proj = (f"My key project is {profile['project']}, where I used several of "
+            f"these skills in a real project. " if profile.get("project") else "")
     if variant == "short":
         return (f"Dear {job['company']} hiring team,\n\n"
-                f"I am {name}, {profile['experience_level']}, applying for the "
+                f"I am {name}{exp}, applying for the "
                 f"{job['title']} role. My relevant skills include {skills_txt}. "
-                f"I built {profile['project']}, an AI-powered web app for resume "
-                f"analysis. I am looking for {profile['preferred_location']} work.\n\n"
+                f"{proj}"
+                f"I am looking for {profile['preferred_location'] or 'remote'} work.\n\n"
                 f"Thank you for considering my application.\n\nKind regards,\n{name}")
     if variant == "email":
         return (f"Subject: Application for {job['title']} — {name}\n\n"
                 f"Dear {job['company']} hiring team,\n\n"
                 f"I am writing to apply for the {job['title']} role at {job['company']}. "
-                f"I am {name}, {profile['experience_level']}.\n\n"
+                f"I am {name}{exp}.\n\n"
                 f"My relevant skills for this role include {skills_txt} "
-                f"(skill match: {pct}%). I built {profile['project']}, an AI-powered "
-                f"web app for resume analysis, which uses several of these skills in "
-                f"a real project.\n\n"
-                f"I am looking for {profile['preferred_location']} work and would love "
+                f"(skill match: {pct}%). {proj}\n\n"
+                f"I am looking for {profile['preferred_location'] or 'remote'} work and would love "
                 f"to contribute to your team. My resume is attached.\n\n"
                 f"Thank you for your time and consideration.\n\nKind regards,\n{name}")
     # detailed (default, unchanged from v1)
     return f"""Dear {job['company']} hiring team,
 
-I am applying for the {job['title']} role at {job['company']}. I am {profile['name']}, {profile['experience_level']}.
+I am applying for the {job['title']} role at {job['company']}. I am {name}{exp}.
 
-My relevant skills for this role include {skills_txt} (skill match: {pct}%). I built {profile['project']}, an AI-powered web app for resume analysis, which uses several of these skills in a real project.
+My relevant skills for this role include {skills_txt} (skill match: {pct}%). {proj}
 
-I am looking for {profile['preferred_location']} work and am keen to contribute to your team and learn from it. Thank you for considering my application.
+I am looking for {profile['preferred_location'] or 'remote'} work and am keen to contribute to your team and learn from it. Thank you for considering my application.
 
 Kind regards,
 {profile['name']}
@@ -1370,6 +1432,7 @@ def build_skill_gap(profile, user_id=None):
                 (user_id,)).fetchall()
         else:
             rows = conn.execute("SELECT title, description FROM jobs").fetchall()
+    rows = [r for r in rows if not is_scam_job(r)]
     texts = [f"{r['title']} {r['description'] or ''}" for r in rows]
     total = len(texts) or 1
     # Extra (not-on-profile) skills, by number of jobs asking for them.
@@ -1451,7 +1514,7 @@ def build_profile_summary(user, profile):
         by_status = conn.execute(
             "SELECT status, COUNT(*) c FROM job_status WHERE user_id=? GROUP BY status",
             (user["id"],)).fetchall()
-    jobs = [job_dict(r, skills, profile, user["id"]) for r in rows]
+    jobs, _ = remove_scam_jobs([job_dict(r, skills, profile, user["id"]) for r in rows])
     return {
         "user": {"id": user["id"], "name": user["name"], "email": user["email"],
                  "is_admin": bool(user.get("is_admin")), "created_at": user.get("created_at")},
@@ -1469,6 +1532,39 @@ def build_profile_summary(user, profile):
 
 
 # ---------------------------------------------------------------- http
+_rate = {}
+_rate_lock = threading.Lock()
+def _rate_limited(key, limit, window=300):
+    now = time.time()
+    with _rate_lock:
+        hits = [t for t in _rate.get(key, []) if now - t < window]
+        if len(hits) >= limit:
+            _rate[key] = hits
+            return True
+        hits.append(now); _rate[key] = hits
+        return False
+
+_last_refresh = [0.0]
+def _maybe_refresh_jobs():
+    """Background-refresh the shared catalogue if it is stale (>12h since
+    last attempt and newest job >3 days old), so guests always see
+    current jobs without anyone pressing Fetch. Scam gate applies."""
+    now = time.time()
+    if now - _last_refresh[0] < 12 * 3600:
+        return
+    try:
+        with db() as conn:
+            newest = conn.execute("SELECT MAX(posted_date) FROM jobs WHERE user_id IS NULL").fetchone()[0]
+        fresh = newest and (datetime.now(timezone.utc).date() -
+                            datetime.strptime(newest[:10], "%Y-%m-%d").date()).days <= 3
+    except Exception:
+        fresh = False
+    if fresh:
+        _last_refresh[0] = now
+        return
+    _last_refresh[0] = now
+    threading.Thread(target=lambda: fetch_remote_jobs(), daemon=True).start()
+
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *args):  # keep console clean
         pass
@@ -1485,11 +1581,19 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _secure(self):
+        return "; Secure" if (self.headers.get("X-Forwarded-Proto") == "https"
+                              or os.environ.get("JOBPILOT_COOKIE_SECURE") == "1") else ""
+
     def _session_cookie(self, token):
-        return (f"ja_session={token}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax")
+        return (f"ja_session={token}; HttpOnly; Path=/; Max-Age=604800; SameSite=Lax" + self._secure())
 
     def _clear_session_cookie(self):
-        return "ja_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax"
+        return "ja_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax" + self._secure()
+
+    def _client_ip(self):
+        xff = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return xff or (self.client_address[0] if self.client_address else "?")
 
     def _get_cookie(self, name):
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -1548,7 +1652,11 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _read_json(self):
         try:
-            return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0) or b"{}"))
+            n = int(self.headers.get("Content-Length") or 0)
+            if n < 0 or n > 100_000:
+                return {}
+            data = json.loads(self.rfile.read(n) or b"{}")
+            return data if isinstance(data, dict) else {}
         except Exception:
             return {}
 
@@ -1588,8 +1696,30 @@ class Handler(SimpleHTTPRequestHandler):
         path, qs = parsed.path, urllib.parse.parse_qs(parsed.query)
         try:
             if path == "/api/health":
-                return self._send_json(200, {"status": "ok", "app": "CareerPlus+ JobPilot",
-                                             "port": PORT, "version": VERSION})
+                with db() as conn:
+                    njobs = conn.execute("SELECT COUNT(*) FROM jobs WHERE user_id IS NULL").fetchone()[0]
+                return self._send_json(200, {"ok": True, "status": "ok", "service": "jobpilot",
+                                             "app": "CareerPlus+ JobPilot", "auth": "enabled",
+                                             "jobs": njobs, "version": VERSION})
+            if path == "/api/public/jobs":
+                # Guest browsing: shared catalogue only, scam-filtered.
+                _maybe_refresh_jobs()
+                search = (qs.get("search", [""])[0] or "").lower()[:100]
+                with db() as conn:
+                    rows = conn.execute(
+                        "SELECT * FROM jobs WHERE user_id IS NULL"
+                        " ORDER BY posted_date DESC, id DESC").fetchall()
+                jobs, scam_removed = remove_scam_jobs(
+                    [job_dict(r, skills=[], profile={}) for r in rows])
+                if search:
+                    jobs = [j for j in jobs if search in
+                            f"{j['title']} {j['company']} {j['description']}".lower()]
+                slim = [{k: j.get(k) for k in
+                         ("id", "title", "company", "location", "salary", "url",
+                          "source", "posted_date", "trust_score", "trust_verdict")}
+                        for j in jobs[:100]]
+                return self._send_json(200, {"jobs": slim, "count": len(slim),
+                                             "scam_removed": scam_removed})
             if path == "/api/auth/me":
                 user = self._current_user()
                 if not user:
@@ -1650,8 +1780,11 @@ class Handler(SimpleHTTPRequestHandler):
                 w = csv.writer(buf)
                 w.writerow(["title", "company", "location", "salary", "match_pct",
                             "smart_score", "trust_score", "status", "url"])
+                def _csv(v):
+                    v = str(v or "")
+                    return "'" + v if v[:1] in "=+-@" else v
                 for j in jobs:
-                    w.writerow([j["title"], j["company"], j["location"], j["salary"],
+                    w.writerow([_csv(j["title"]), _csv(j["company"]), _csv(j["location"]), _csv(j["salary"]),
                                 j["match_pct"], j["smart_score"], j["trust_score"],
                                 j["status"], j["url"]])
                 return self._send_text(200, buf.getvalue(), "text/csv; charset=utf-8",
@@ -1708,7 +1841,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "scam_removed": scam_removed,
                     "applied_count": len(applied),
                     "by_status": {s: sum(1 for j in jobs if j["status"] == s) for s in STATUSES},
-                    "jobs_by_source": {r["source"]: r["c"] for r in by_source},
+                    "jobs_by_source": dict(Counter(j["source"] for j in jobs)),
                     "top_missing_skills": [{"skill": s, "count": c} for s, c in missing.most_common(8)],
                     "applications_over_time": [{"date": r["d"], "count": r["c"]} for r in over_time],
                 })
@@ -1717,15 +1850,24 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._serve_file(PUBLIC / "index.html", "text/html")
             if path.startswith("/app.js"):
                 return self._serve_file(PUBLIC / "app.js", "text/javascript")
+            if path in ("/favicon.ico", "/favicon.png"):
+                return self._serve_file(PUBLIC / "favicon.png", "image/png")
+            if path == "/og-image.png":
+                return self._serve_file(PUBLIC / "og-image.png", "image/png")
             if path == "/robots.txt":
-                return self._serve_file(PUBLIC / "robots.txt", "text/plain")
+                return self._send_text(200, "User-agent: *\nAllow: /\n"
+                                       "Sitemap: https://careerplusjobpilot.pythonanywhere.com/sitemap.xml\n",
+                                       "text/plain; charset=utf-8")
             if path == "/sitemap.xml":
-                return self._serve_file(PUBLIC / "sitemap.xml", "application/xml")
+                return self._send_text(200, '<?xml version="1.0" encoding="UTF-8"?>\n'
+                                       '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                                       '<url><loc>https://careerplusjobpilot.pythonanywhere.com/</loc></url>'
+                                       '</urlset>\n', "application/xml; charset=utf-8")
             if path.startswith("/styles.css"):
                 return self._serve_file(PUBLIC / "styles.css", "text/css")
             return self._send_json(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
-            return self._send_json(500, {"error": str(e)})
+            return self._send_json(500, {"error": "something went wrong on the server — please try again"})
 
     def _serve_file(self, path, ctype):
         if not path.exists():
@@ -1747,7 +1889,7 @@ class Handler(SimpleHTTPRequestHandler):
             fields = ("name", "skills", "experience_level", "preferred_location",
                       "min_salary", "project")
             current = get_profile(user["id"])
-            values = [str(data.get(f, current[f]) or "") for f in fields]
+            values = [str(data.get(f, current[f]) or "")[:500] for f in fields]
             with _lock, db() as conn:
                 conn.execute("UPDATE profile SET name=?,skills=?,experience_level=?,"
                              "preferred_location=?,min_salary=?,project=?"
@@ -1762,6 +1904,8 @@ class Handler(SimpleHTTPRequestHandler):
         try:
             # --- public auth endpoints ---
             if path == "/api/auth/register":
+                if _rate_limited("register:" + self._client_ip(), 10):
+                    return self._send_json(429, {"error": "too many attempts — wait a few minutes and try again"})
                 data = self._read_json()
                 try:
                     user = register_user(data.get("name"), data.get("email"),
@@ -1772,6 +1916,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_json(201, {"user": user},
                                        cookies=[self._session_cookie(token)])
             if path == "/api/auth/login":
+                if _rate_limited("login:" + self._client_ip(), 20):
+                    return self._send_json(429, {"error": "too many login attempts — wait a few minutes and try again"})
                 data = self._read_json()
                 stored = get_user_by_email((data.get("email") or "").strip().lower())
                 if not stored or not verify_password(data.get("password") or "",
@@ -1793,6 +1939,8 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/check-job":
                 # Public Scam Shield checker — no login, nothing stored,
                 # no external calls. For WhatsApp/Instagram job forwards.
+                if _rate_limited("check:" + self._client_ip(), 60):
+                    return self._send_json(429, {"error": "too many checks — wait a few minutes and try again"})
                 data = self._read_json()
                 text = str(data.get("text") or "").strip()
                 if len(text) < 30:
@@ -1861,18 +2009,27 @@ class Handler(SimpleHTTPRequestHandler):
                         conn.execute("DELETE FROM users WHERE id=?", (target_id,))
                         conn.commit()
                         return self._send_json(200, {"ok": True, "deleted": target_id})
+                    if action == "remove-admin" and target_id == user["id"]:
+                        return self._send_json(400, {"error": "you cannot remove your own admin access"})
                     conn.execute("UPDATE users SET is_admin=? WHERE id=?",
                                  (1 if action == "make-admin" else 0, target_id))
                     conn.commit()
                 return self._send_json(200, {"ok": True, "user_id": target_id,
                                              "is_admin": action == "make-admin"})
             if path == "/api/jobs/fetch":
+                if _rate_limited("fetch:" + str(user["id"]), 6, window=600):
+                    return self._send_json(429, {"error": "jobs were fetched recently — wait a few minutes before fetching again"})
                 return self._send_json(200, fetch_remote_jobs())
             if path == "/api/jobs/scrape":
                 url = (self._read_json().get("url") or "").strip()
                 if not url.startswith(("http://", "https://")):
                     return self._send_json(400, {"error": "provide a valid http(s) job URL"})
-                job = scrape_job(url)
+                if _rate_limited("scrape:" + str(user["id"]), 20, window=600):
+                    return self._send_json(429, {"error": "too many scrapes — wait a few minutes and try again"})
+                try:
+                    job = scrape_job(url)
+                except ValueError as exc:
+                    return self._send_json(400, {"error": str(exc)})
                 if is_scam_job(job):
                     return self._send_json(422, {
                         "error": "Scam Shield blocked this job — it looks "
@@ -1880,7 +2037,11 @@ class Handler(SimpleHTTPRequestHandler):
                         "trust_score": job_trust(job)["trust_score"]})
                 upsert_job(job, user_id=user["id"])
                 with db() as conn:
-                    row = conn.execute("SELECT * FROM jobs WHERE url=?", (url,)).fetchone()
+                    row = conn.execute(
+                        "SELECT * FROM jobs WHERE url=? AND (user_id IS NULL OR user_id=?)",
+                        (url, user["id"])).fetchone()
+                if not row:
+                    return self._send_json(409, {"error": "this job URL is already saved by another user"})
                 return self._send_json(200, job_dict(row, profile=profile,
                                                      user_id=user["id"]))
             m = re.match(r"^/api/jobs/(\d+)/(cover-letter|status|resume-tips|interview-prep)$", path)
@@ -1920,7 +2081,7 @@ class Handler(SimpleHTTPRequestHandler):
                                                      user_id=user["id"]))
             return self._send_json(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
-            return self._send_json(500, {"error": str(e)})
+            return self._send_json(500, {"error": "something went wrong on the server — please try again"})
 
 
     def do_DELETE(self):
@@ -1942,7 +2103,7 @@ class Handler(SimpleHTTPRequestHandler):
                                        cookies=[self._clear_session_cookie()])
             return self._send_json(404, {"error": "not found"})
         except Exception as e:  # noqa: BLE001
-            return self._send_json(500, {"error": str(e)})
+            return self._send_json(500, {"error": "something went wrong on the server — please try again"})
 
 
 if __name__ == "__main__":

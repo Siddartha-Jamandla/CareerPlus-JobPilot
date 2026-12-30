@@ -18,7 +18,7 @@ your application pipeline — with zero pip dependencies and no API keys.
 
 - **Auth (full-stack):** register / login / logout with PBKDF2-HMAC-SHA256
   password hashes and HttpOnly session cookies (7-day sessions).
-  A seeded demo account exists; its login details are not published here.
+  Seeded demo/admin accounts are locked unless JOBPILOT_DEMO_PASSWORD / JOBPILOT_ADMIN_PASSWORD env vars are set (30 Dec 2026 security fix); register your own account. Guests can browse jobs and use Check a Job without login.
 - **Per-user data:** every user has their own profile (name, skills,
   experience, location, min salary, project) and their own pipeline
   (Saved → Applied → Interview → Offer / Rejected + notes). The job

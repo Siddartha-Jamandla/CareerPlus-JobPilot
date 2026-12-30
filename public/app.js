@@ -36,7 +36,7 @@ initTheme();
 
 async function loadHealth() {
   const { ok, d } = await api('/api/health');
-  $('health').textContent = ok ? `● Server OK — JobPilot on port ${d.port}` : 'Server unreachable';
+  $('health').textContent = ok ? '● Server OK' : 'Server unreachable';
 }
 
 /* ---------------- auth ---------------- */
@@ -45,6 +45,8 @@ function showLoggedOut() {
   $('landing').hidden = false;
   $('authCard').hidden = false;
   $('checkJobSection').hidden = false;
+  $('guestJobsSection').hidden = false;
+  loadGuestJobs();
   $('appMain').hidden = true;
   $('appNav').hidden = true;
   $('userBox').hidden = true;
@@ -55,6 +57,7 @@ function showLoggedIn(user) {
   $('landing').hidden = true;
   $('authCard').hidden = true;
   $('checkJobSection').hidden = true;
+  $('guestJobsSection').hidden = true;
   $('appMain').hidden = false;
   $('appNav').hidden = false;
   $('userBox').hidden = false;
@@ -170,7 +173,7 @@ $('profileForm').addEventListener('submit', async e => {
 async function loadJobs() {
   const q = new URLSearchParams({ search: $('search').value, min_match: $('minMatch').value, min_salary: $('minSalary').value || '0' });
   const { ok, d } = await api('/api/jobs?' + q);
-  if (!ok) { if (d && d.error === 'login required') showLoggedOut(); return; }
+  if (!ok) { if (d && d.error === 'login required') showLoggedOut(); else $('jobs').innerHTML = '<p>Could not load jobs — ' + esc(d.error || 'server error') + '</p>'; return; }
   const status = $('statusFilter').value;
   let jobs = (d.jobs || []).filter(j => !status || j.status === status);
   const sort = ($('sortBy') || {}).value || 'smart';
@@ -205,7 +208,7 @@ async function loadJobs() {
       <div>Matched: ${j.matched_skills.map(s => `<span class="chip">${esc(s)}</span>`).join('') || '<i>none</i>'}</div>
       <div>Missing: ${j.missing_skills.map(s => `<span class="chip miss">${esc(s)}</span>`).join('')}</div>
       <div class="actions">
-        <a href="${esc(j.url)}" target="_blank" rel="noopener"><button type="button">View job</button></a>
+        <a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer"><button type="button">View job</button></a>
         <select id="cl-${j.id}">
           <option value="detailed">Detailed letter</option>
           <option value="short">Short letter</option>
@@ -221,6 +224,7 @@ async function loadJobs() {
       <textarea placeholder="Notes…" onchange="saveNotes(${j.id}, this.value)">${esc(j.notes || '')}</textarea>
     </article>`).join('') : '<p>No jobs match these filters.</p>';
 }
+function safeUrl(u) { return /^https?:\/\//i.test(String(u || '')) ? String(u) : '#'; }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
 /* ---------------- Trust Score (Scam Shield) ---------------- */
@@ -311,7 +315,8 @@ $('fetchBtn').onclick = async () => {
   $('fetchMsg').textContent = 'Fetching live jobs…';
   try {
     const { ok, d } = await api('/api/jobs/fetch', { method: 'POST' });
-    $('fetchMsg').textContent = ok ? `Done: ${d.added} new jobs added, ${d.total_jobs} total${Object.keys(d.errors || {}).length ? ' (some sources failed — seeded jobs still available)' : ''}` : 'Fetch failed';
+    const errs = Object.values(d.errors || {});
+    $('fetchMsg').textContent = ok ? `Done: ${d.added} new jobs added, ${d.total_jobs} total${errs.length ? ' — ' + errs.join(' ') : ''}` : (d.error || 'Fetch failed');
     loadJobs(); loadAnalytics(); loadSkillGap();
   } finally { btn.classList.remove('loading'); btn.disabled = false; }
 };
@@ -426,7 +431,8 @@ $('digestBtn').onclick = async () => {
   if (!ok) { $('digest').textContent = 'Digest failed.'; return; }
   renderDigestInto($('digest'), d);
 };
-$('search').addEventListener('input', loadJobs);
+let _searchTimer;
+$('search').addEventListener('input', () => { clearTimeout(_searchTimer); _searchTimer = setTimeout(loadJobs, 300); });
 $('minMatch').addEventListener('input', () => { $('minMatchVal').textContent = $('minMatch').value + '%'; loadJobs(); });
 $('minSalary').addEventListener('input', loadJobs);
 $('statusFilter').addEventListener('change', loadJobs);
@@ -472,7 +478,7 @@ async function loadSkillGap() {
       <b>${esc(g.skill)}</b> ${g.in_profile ? '<span class="chip">on your profile</span>' : '<span class="chip miss">not on your profile yet</span>'}
       <span>— ${g.jobs_needing_it} of ${g.total_jobs} jobs</span>
       ${g.note ? `<p class="hint">${esc(g.note)}</p>` : ''}
-      <div>${(g.learning_links || []).map(u => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace('https://', ''))}</a>`).join('<br>')}</div>
+      <div>${(g.learning_links || []).map(u => `<a href="${esc(safeUrl(u))}" target="_blank" rel="noopener noreferrer">${esc(u.replace('https://', ''))}</a>`).join('<br>')}</div>
     </div>`).join('') : '<p>No skill gaps detected yet.</p>';
 }
 /* ---------------- Check a Job (Scam Shield, public) ---------------- */
@@ -532,5 +538,23 @@ function renderCheckJob(container) {
 }
 renderCheckJob($('checkJobLanding'));
 renderCheckJob($('checkJobPage'));
+
+async function loadGuestJobs() {
+  const q = new URLSearchParams({ search: ($('guestSearch') || {}).value || '' });
+  const { ok, d } = await api('/api/public/jobs?' + q);
+  if (!ok) { $('guestJobs').innerHTML = '<p>Jobs could not be loaded right now — please refresh in a minute.</p>'; return; }
+  const jobs = d.jobs || [];
+  $('guestJobs').innerHTML = jobs.length ? jobs.map(j => `
+    <article class="job">
+      <h3>${esc(j.title)}</h3>
+      <p class="meta">${esc(j.company)} · ${esc(j.location || 'Remote')} · ${esc(j.salary || 'Salary not listed')}</p>
+      <p class="meta">Source: ${esc(j.source)} · Posted: ${esc(j.posted_date || '—')}</p>
+      ${trustBadge(j)}
+      <div class="actions"><a href="${esc(safeUrl(j.url))}" target="_blank" rel="noopener noreferrer"><button type="button">View job</button></a></div>
+    </article>`).join('')
+    : '<p>No jobs match that search yet. Fresh jobs are fetched automatically — check back soon, or create a free account and fetch live jobs.</p>';
+}
+let _guestTimer;
+$('guestSearch').addEventListener('input', () => { clearTimeout(_guestTimer); _guestTimer = setTimeout(loadGuestJobs, 300); });
 
 loadHealth(); checkAuth();
